@@ -152,26 +152,53 @@ test("a lone start time such as 1100 is read as an 8-hour day (11:00-19:00) and 
   assert.equal(r.assumed.length, 2);
 });
 
-test("sending an adjusted roster again changes the shifts in place (no duplicates), removes days now off, keeps published", async () => {
+test("sending an adjusted roster again changes the shifts in place (no duplicates) and takes off days now off, published or not", async () => {
   const { InMemoryRosterStore } = require("../rosterStore");
   const store = new InMemoryRosterStore();
+  const today = "2026-11-20";
   const sh = (workerId, date, start, end, role) => ({ workerId, date, start, end, role: role || null, unpaidBreakMins: 30 });
   const first = [sh("1", "2026-11-24", "15:00", "22:30"), sh("1", "2026-11-25", "15:00", "22:30"), sh("1", "2026-11-26", "15:00", "22:30"), sh("2", "2026-11-24", "07:00", "12:00")];
-  assert.equal((await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: first, replace: true })).added, 4);
-  // publish worker 1's Thursday, then send an adjusted file
+  assert.equal((await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: first, replace: true, today })).added, 4);
+  // publish worker 1's Thursday, then send an adjusted file without it
   const all = await store.listByRange("v", "2026-11-23", "2026-11-29");
   await store.update("v", all.find((s) => s.workerId === "1" && s.date === "2026-11-26").id, { published: true });
   const second = [sh("1", "2026-11-24", "17:00", "22:30", "Fryer"), sh("1", "2026-11-25", "15:00", "22:30"), sh("2", "2026-11-24", "07:00", "12:00"), sh("3", "2026-11-25", "09:00", "15:00"), sh("2", "2026-11-27", "07:00", "12:00")];
-  const r = await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: second, replace: true });
-  assert.deepEqual([r.updated, r.added, r.removed, r.skipped, r.keptPublished], [1, 2, 0, 2, 1]);
-  const now = (await store.listByRange("v", "2026-11-23", "2026-11-29")).map((s) => `${s.workerId} ${s.date.slice(8)} ${s.start}-${s.end}${s.role ? " " + s.role : ""}${s.published ? " P" : ""}`).sort();
-  assert.deepEqual(now, ["1 24 17:00-22:30 Fryer", "1 25 15:00-22:30", "1 26 15:00-22:30 P", "2 24 07:00-12:00", "2 27 07:00-12:00", "3 25 09:00-15:00"]);
-  // a draft day the new file shows as off is removed
-  const third = [sh("1", "2026-11-24", "17:00", "22:30", "Fryer"), sh("1", "2026-11-27", "10:00", "18:00")];
-  const t = await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: third, replace: true });
-  assert.equal(t.removed, 1); // worker 1's Wednesday draft; Thursday is published and stays
-  assert.equal(t.keptPublished, 1);
+  const r = await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: second, replace: true, today });
+  assert.deepEqual([r.updated, r.added, r.removed, r.skipped], [1, 2, 1, 2]);
+  assert.deepEqual(r.removedFor, ["1"]);
+  const now = (await store.listByRange("v", "2026-11-23", "2026-11-29")).map((s) => `${s.workerId} ${s.date.slice(8)} ${s.start}-${s.end}${s.role ? " " + s.role : ""}`).sort();
+  assert.deepEqual(now, ["1 24 17:00-22:30 Fryer", "1 25 15:00-22:30", "2 24 07:00-12:00", "2 27 07:00-12:00", "3 25 09:00-15:00"]);
   // default (bootstrap/setup) mode is still add-only
   const a = await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: [sh("1", "2026-11-24", "10:00", "11:00")] });
   assert.equal(a.added, 1);
+});
+
+test("someone listed on the file with an empty row loses their shifts for those days; past days are kept", async () => {
+  const { InMemoryRosterStore } = require("../rosterStore");
+  const store = new InMemoryRosterStore();
+  const sh = (workerId, date, start, end) => ({ workerId, date, start, end, role: null, unpaidBreakMins: 30 });
+  await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: [sh("9", "2026-11-30", "15:00", "22:30"), sh("9", "2026-12-02", "15:00", "22:30"), sh("9", "2026-12-04", "15:00", "22:30"), sh("8", "2026-12-08", "15:00", "22:30")], replace: true, today: "2026-11-29" });
+  for (const s of await store.listByRange("v", "2026-11-30", "2026-12-08")) await store.update("v", s.id, { published: true });
+  const dates = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"];
+  const r = await R.commitShifts({ rosterStore: store, tenantId: "v", shifts: [sh("1", "2026-12-01", "05:30", "13:30")], listed: [{ workerId: "1", name: "A" }, { workerId: "9", name: "Drina C" }], dates, replace: true, today: "2026-12-02" });
+  const left = (await store.listByRange("v", "2026-11-30", "2026-12-08")).map((s) => `${s.workerId} ${s.date.slice(5)}`).sort();
+  assert.deepEqual(left, ["1 12-01", "8 12-08", "9 11-30"]); // Mon already happened; Wed + Fri gone; worker 8 isn't on this file and is untouched
+  assert.equal(r.removed, 2);
+  assert.deepEqual(r.removedFor, ["9"]);
+});
+
+test("the grid reports everyone listed (even empty rows), the file's dates, and a written break", () => {
+  const c = (text, x) => ({ text, c: x });
+  const row = (y, ...cells) => Object.assign(cells, { y });
+  const rows = [row(700, c("Name", 40), c("Mon", 150), c("Tue", 250), c("Wed", 350)),
+    row(600, c("Ilaria", 40), c("RDO", 150), c("1100-2100 Grill 1Hr BrEAK", 250), c("1500-2230 Grill", 350)),
+    row(500, c("Drina C", 40)),
+    row(400, c("Joanalyn S", 40), c("Request OFF", 250))];
+  const staff = [{ name: "Ilaria", phone: "1" }, { name: "Drina C", phone: "2" }, { name: "Joanalyn S", phone: "3" }];
+  const r = R.parseRows(rows, staff, { today: "2026-11-29", weekStart: "2026-11-30" });
+  assert.deepEqual(r.listed.map((x) => x.name).sort(), ["Drina C", "Ilaria", "Joanalyn S"]);
+  assert.deepEqual(r.dates, ["2026-11-30", "2026-12-01", "2026-12-02"]);
+  const tue = r.shifts.find((s) => s.date === "2026-12-01");
+  assert.equal(tue.unpaidBreakMins, 60);
+  assert.equal(tue.role, "Grill");
 });

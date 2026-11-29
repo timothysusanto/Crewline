@@ -30,6 +30,8 @@ function describe(r) {
   const lines = [`📋 Found a roster: ${fmtDay(r.from || r.weekStart)}${r.to && r.to !== r.from ? " – " + fmtDay(r.to) : ""}`,
     `${r.shifts.length} shifts · ${by.size} people · ${Math.round(total * 10) / 10} hrs`, ""];
   for (const [name, e] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) lines.push(`• ${name} — ${e.n} shift${e.n === 1 ? "" : "s"}, ${Math.round(e.h * 10) / 10} h`);
+  const off = (r.listed || []).filter((x) => !by.has(x.name)).map((x) => x.name);
+  if (off.length) lines.push("", `Not working this roster: ${off.join(", ")} — any shifts they have on these days will be taken off.`);
   if (r.unmatched.length) lines.push("", `⚠️ Not on your crew list, skipped: ${r.unmatched.map((u) => `${u.name} (${u.count})`).join(", ")}. Add them under More → Crew, then send the file again.`);
   if (r.assumed && r.assumed.length) lines.push("", `ℹ️ A start time on its own was read as an 8-hour day: ${[...new Set(r.assumed.map((a) => a.who))].join(", ")}.`);
   if (r.skipped.length) lines.push("", `⚠️ Couldn't read ${r.skipped.length} cell${r.skipped.length === 1 ? "" : "s"}: ${r.skipped.slice(0, 3).map((x) => `${x.who} "${x.text}"`).join(", ")}${r.skipped.length > 3 ? "…" : ""}`);
@@ -75,8 +77,8 @@ async function handleRosterFile(from, staff, doc, caption, tenantId, deps, sendO
   const crew = (await deps.staffStore.listByTenant(tenantId)).filter((s) => s.active !== false);
   const r = await importRoster(media.buffer, { filename: doc.name, mime: doc.mime, staff: crew, weekStart });
   if (!r.ok) { await sendText(from, `😕 ${r.error}\n\nA roster with the days along the top (Mon, Tue… or dates), names down the side and times like 10:00-18:30 in the boxes works best.`, sendOpts); return; }
-  if (!r.shifts.length) { await sendText(from, describe(r), sendOpts); return; }
-  pending.set(from, { at: Date.now(), tenantId, shifts: r.shifts, filename: doc.name });
+  if (!r.shifts.length && !(r.listed || []).length) { await sendText(from, describe(r), sendOpts); return; }
+  pending.set(from, { at: Date.now(), tenantId, shifts: r.shifts, listed: r.listed || [], dates: r.dates || [], filename: doc.name });
   await sendButtons(from, describe(r) + `\n\nWrong week? Send the file again with the date as the caption, e.g. "16 Nov".`,
     [[{ text: "✅ Update roster", data: "add" }, { text: "✖️ Cancel", data: "cancel" }]], sendOpts);
 }
@@ -90,9 +92,11 @@ async function handleImportReply(from, body, tenantId, deps, sendOpts) {
   if (word === "cancel" || word === "no") { pending.delete(from); await sendText(from, "Cancelled — nothing was added.", sendOpts); return true; }
   if (["add", "add it", "add roster", "update", "update roster"].includes(word)) {
     pending.delete(from);
-    const r = await commitShifts({ rosterStore: deps.rosterStore, tenantId: p.tenantId, shifts: p.shifts, actor: from, replace: true });
+    const r = await commitShifts({ rosterStore: deps.rosterStore, tenantId: p.tenantId, shifts: p.shifts, listed: p.listed, dates: p.dates, actor: from, replace: true });
+    const names = new Map((p.listed || []).map((x) => [String(x.workerId), x.name]));
+    const gone = (r.removedFor || []).map((id) => names.get(String(id))).filter(Boolean);
     const bits = [r.updated ? `${r.updated} changed` : "", r.added ? `${r.added} added` : "", r.removed ? `${r.removed} removed` : "", r.skipped ? `${r.skipped} unchanged` : ""].filter(Boolean);
-    await sendText(from, `✅ Roster updated: ${bits.join(", ") || "nothing to change"}.${r.keptPublished ? `\n⚠️ ${r.keptPublished} published shift${r.keptPublished === 1 ? "" : "s"} no longer in your file ${r.keptPublished === 1 ? "was" : "were"} left alone - remove ${r.keptPublished === 1 ? "it" : "them"} in Roster.` : ""}\nOpen Roster in Crewline to check it, then tap Publish to send it to the crew.`, sendOpts);
+    await sendText(from, `✅ Roster updated: ${bits.join(", ") || "nothing to change"}.${gone.length ? `\nTaken off (not on your file): ${gone.join(", ")}.` : ""}\nOpen Roster in Crewline to check it, then tap Publish - only the people whose shifts changed get a message.`, sendOpts);
     return true;
   }
   return false;

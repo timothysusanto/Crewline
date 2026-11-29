@@ -13,6 +13,7 @@
  * Pure functions + two file readers. Nothing here touches a database.
  */
 
+const { localDateIso } = require("./rosterStore");
 const DAY_RE = /^(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\b/i;
 const DAY_IDX = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 0 };
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -125,6 +126,16 @@ function matchStaff(label, staff) {
 
 // ---------- the grid → shifts ----------
 
+// "1Hr break", "1 hour break", "45 min break", "break 30m" written in a cell = that unpaid break.
+const BREAK_RE = /(\d+(?:\.\d+)?)\s*(hrs?|hours?|h|mins?|minutes?|m)\s*break|break\s*(\d+(?:\.\d+)?)\s*(hrs?|hours?|h|mins?|minutes?|m)\b/i;
+function breakMins(text) {
+  const m = BREAK_RE.exec(String(text || ""));
+  if (!m) return null;
+  const n = parseFloat(m[1] || m[3]), unit = (m[2] || m[4]).toLowerCase();
+  const mins = unit.startsWith("h") ? n * 60 : n;
+  return mins > 0 && mins <= 180 ? Math.round(mins) : null;
+}
+
 /**
  * @param {Array<Array<{text:string,c:number,x0:number,x1:number}>>} rows  cells with positions
  */
@@ -166,6 +177,7 @@ function gridToShifts(rows, staff, { ref, weekStart }) {
   const shifts = [], unmatchedMap = new Map(), skipped = [];
   const isLabel = (c) => /[a-z]/i.test(c.text);
   const anchors = []; // rows that carry a name: { i, y, who }
+  const listed = new Map(); // phone -> name, for every crew member who has a row in the file
   const owner = new Array(rows.length).fill(undefined);
   let current = null; // { label, staff }
   for (let i = hi + 1; i < rows.length; i++) {
@@ -175,7 +187,7 @@ function gridToShifts(rows, staff, { ref, weekStart }) {
     if (left.length) {
       const labelCells = left.filter(isLabel);
       const hit = labelCells.map((c) => ({ c, s: matchStaff(c.text, staff) })).find((x) => x.s);
-      if (hit) current = { label: hit.c.text.trim(), staff: hit.s };
+      if (hit) { current = { label: hit.c.text.trim(), staff: hit.s }; listed.set(String(hit.s.phone), hit.s.name); } // on the roster, even with an empty row (= not working that week)
       else if (labelCells.length && (cellsWithTimes.length || body.some((c) => NOT_WORKING.test(c.text.trim())))) current = { label: labelCells[0].text.trim(), staff: null };
       else if (labelCells.length) current = null; // a heading row ("KITCHEN") — nothing to read
       if (current && labelCells.length && body.length && rows[i].y != null) anchors.push({ i, y: rows[i].y, who: current });
@@ -223,17 +235,19 @@ function gridToShifts(rows, staff, { ref, weekStart }) {
       continue;
     }
     if (!col) { skipped.push({ who: who.label, text: text.trim() }); continue; }
+    const brk = breakMins(rest);
+    if (brk != null) rest = rest.replace(BREAK_RE, " ").replace(/\s+/g, " ").trim();
     const role = rest && !NOT_WORKING.test(rest) && /^(?=.*[a-z])[a-z0-9 .&'+\/-]{1,40}$/i.test(rest) ? rest : null;
     for (const r of ranges) {
       if (!who.staff) { unmatchedMap.set(who.label, (unmatchedMap.get(who.label) || 0) + 1); continue; }
       const mins = (+r.end.slice(0, 2) * 60 + +r.end.slice(3) + (r.end < r.start ? 1440 : 0)) - (+r.start.slice(0, 2) * 60 + +r.start.slice(3));
       shifts.push({
         workerId: String(who.staff.phone), name: who.staff.name, date: col.date,
-        start: r.start, end: r.end, role, unpaidBreakMins: mins > 330 ? 30 : 0,
+        start: r.start, end: r.end, role, unpaidBreakMins: brk != null ? brk : mins > 330 ? 30 : 0,
       });
     }
   }
-  return { shifts, assumed, unmatched: [...unmatchedMap].map(([name, count]) => ({ name, count })), skipped };
+  return { shifts, assumed, listed: [...listed].map(([workerId, name]) => ({ workerId, name })), dates: cols.map((x) => x.date).sort(), unmatched: [...unmatchedMap].map(([name, count]) => ({ name, count })), skipped };
 }
 
 function transpose(rows) {
@@ -249,7 +263,7 @@ function parseRows(rows, staff, opts = {}) {
   const weekStart = opts.weekStart || nextMonday(ref);
   const a = gridToShifts(rows, staff, { ref, weekStart }) || gridToShifts(transpose(rows), staff, { ref, weekStart });
   if (!a) return { ok: false, error: "I couldn't find the days (Mon, Tue… or dates) along the top of the roster." };
-  const dates = a.shifts.map((s) => s.date).sort();
+  const dates = (a.shifts.length ? a.shifts.map((s) => s.date) : a.dates).slice().sort();
   return { ok: true, ...a, from: dates[0] || null, to: dates[dates.length - 1] || null, weekStart: dates[0] ? mondayOf(dates[0]) : weekStart };
 }
 
@@ -348,7 +362,7 @@ async function importRoster(buffer, { filename, mime, staff, weekStart, today })
   catch (e) { return { ok: false, error: e.message || "I couldn't open that file." }; }
   if (!rows.length) return { ok: false, error: "That file looks empty." };
   const r = parseRows(rows, staff, { weekStart, today });
-  if (r.ok && !r.shifts.length && !r.unmatched.length) return { ok: false, error: "I found the days but no shift times (like 10:00-18:30 or 7am-3pm) under them." };
+  if (r.ok && !r.shifts.length && !r.unmatched.length && !(r.listed || []).length) return { ok: false, error: "I found the days but no shift times (like 10:00-18:30 or 7am-3pm) under them." };
   return r;
 }
 
@@ -357,9 +371,11 @@ async function importRoster(buffer, { filename, mime, staff, weekStart, today })
  * published). Shifts already on the roster for the same person, day and times
  * are skipped, so sending the same file twice does no harm.
  */
-async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", replace = false }) {
-  if (!shifts.length) return { added: 0, skipped: 0, updated: 0, removed: 0, keptPublished: 0 };
-  const dates = shifts.map((s) => s.date).sort();
+async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", replace = false, listed = [], dates: fileDates = [], today }) {
+  const none = { added: 0, skipped: 0, updated: 0, removed: 0, keptPublished: 0, removedFor: [] };
+  if (!shifts.length && !(replace && listed.length)) return none;
+  const dates = [...shifts.map((s) => s.date), ...(replace ? fileDates : [])].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  if (!dates.length) return none;
   const existing = await rosterStore.listByRange(tenantId, dates[0], dates[dates.length - 1]);
   const at = new Date().toISOString();
   const mk = (s) => ({
@@ -378,18 +394,22 @@ async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", r
       await rosterStore.addShift(mk(s));
       added++;
     }
-    return { added, skipped, updated: 0, removed: 0, keptPublished: 0 };
+    return { ...none, added, skipped };
   }
 
-  // Replace mode: the file is the roster for the people and days it covers. A shift that changed is
-  // changed in place (not added next to the old one); a day the file now shows off loses its draft.
-  // Published shifts are changed or added but never deleted here - take those off in the Roster page.
-  const people = new Set(shifts.map((s) => s.workerId));
+  // Replace mode: the file IS the roster for the people listed on it and the days it covers.
+  // Everyone with a row counts - an empty row or "RDO" / "Request OFF" means not working, so their
+  // old shifts on those days go, published or not (Publish then tells them their week changed).
+  // A shift that changed is changed in place, not added next to the old one. Past days are left
+  // alone: they may already have timesheets.
+  const people = new Set([...shifts.map((s) => s.workerId), ...listed.map((p) => String(p.workerId || p))]);
+  const fromDay = today || localDateIso();
   const cell = (s) => `${s.workerId}|${s.date}`;
   const group = (list) => list.reduce((m, s) => (m.get(cell(s)) ? m.get(cell(s)).push(s) : m.set(cell(s), [s]), m), new Map());
   const ex = group(existing.filter((s) => people.has(s.workerId)));
   const nw = group(shifts);
   let added = 0, skipped = 0, updated = 0, removed = 0, keptPublished = 0;
+  const removedFor = new Set();
   for (const k of new Set([...ex.keys(), ...nw.keys()])) {
     let old = (ex.get(k) || []).slice().sort((a, b) => a.start.localeCompare(b.start));
     let neu = (nw.get(k) || []).slice().sort((a, b) => a.start.localeCompare(b.start));
@@ -401,11 +421,11 @@ async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", r
     }
     for (const s of neu) { await rosterStore.addShift(mk(s)); added++; }
     for (const o of old) {
-      if (o.published) { keptPublished++; continue; }
-      if (typeof rosterStore.remove === "function") { await rosterStore.remove(tenantId, o.id); removed++; }
+      if (o.date < fromDay) { keptPublished++; continue; } // already happened - keep it with its timesheet
+      if (typeof rosterStore.remove === "function") { await rosterStore.remove(tenantId, o.id); removed++; removedFor.add(o.workerId); }
     }
   }
-  return { added, skipped, updated, removed, keptPublished };
+  return { added, skipped, updated, removed, keptPublished, removedFor: [...removedFor] };
 }
 
 module.exports = { parseTimes, parseHeader, matchStaff, parseRows, importRoster, commitShifts, fileToRows, mondayOf, nextMonday };
