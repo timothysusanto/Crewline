@@ -64,7 +64,8 @@ module.exports = function coreOS({ db, sendMessage, tenantStore }) {
       },
     }),
     async add(data) {
-      const phone = String(data.phone || "").replace(/\D/g, "");
+      let phone = String(data.phone || "").replace(/\D/g, "");
+      if (/^0\d{9}$/.test(phone)) phone = "61" + phone.slice(1); // 0412 345 678 → 61412345678, the form Telegram shares
       if (!phone) throw new Error("PHONE_REQUIRED");
       const { phone: _p, ...rest } = data;
       // One person, one venue: a number already on another venue's list can't

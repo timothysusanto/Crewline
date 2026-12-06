@@ -88,14 +88,19 @@ async function handleTelegramUpdate(update, deps) {
         return "spoofed_contact";
       }
       const phone = normalizePhone(msg.contact.phone_number);
-      const record = phone ? await staffStore.findByPhone(phone) : null;
+      let record = phone ? await staffStore.findByPhone(phone) : null;
+      // Crew added as "0412 345 678" before numbers were stored as 61…: still let them link.
+      if (!record && /^61\d{9}$/.test(phone)) {
+        const local = await staffStore.findByPhone("0" + phone.slice(2));
+        if (local) { record = local; }
+      }
       if (!record) {
         await send(
           "Thanks — but that number isn't registered yet. Ask your manager to add you, then message me again."
         );
         return "not_registered";
       }
-      await staffStore.linkTelegramChatId(phone, chatId);
+      await staffStore.linkTelegramChatId(record.phone || phone, chatId);
       await tg.sendText(chatId, 
         `You're connected, ${record.name}. Use the buttons below: Clock in, Clock out, My roster — and More for everything else.`
       );

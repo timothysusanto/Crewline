@@ -153,7 +153,7 @@ function demoRosterCost() {
 async function load() {
   try {
     const [r, w, a, av] = await Promise.all([CL.api(`${API}/roster?weekStart=${weekStart}`), CL.api(`${API}/workers`), CL.api(`${API}/wallet-alerts`).catch(() => ({ alerts: [] })), CL.api(`/api/availability?week=${weekStart}`).catch(() => null)]);
-    workers = w.workers; shifts = r.shifts; costing = r.costing; DEMO = false; $("demoTag").style.display = "none";
+    workers = w.workers.slice().sort((a, b) => (a.name || "").localeCompare(b.name || "")); shifts = r.shifts; costing = r.costing; DEMO = false; $("demoTag").style.display = "none";
     avail = (av && av.people) || {}; // what casuals said they can work this week
     availExtra = (av && av.extras) || {}; // their max hours and note
     availWaiting = new Set(((av && av.unknown) || []).map((p) => p.phone)); // casuals who haven't answered

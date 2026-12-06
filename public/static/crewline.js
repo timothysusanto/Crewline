@@ -284,7 +284,7 @@
           if (worker) {
             let id = w.id || w.phone;
             const cur = String(id || "").replace(/\D/g, ""), typed = body.phone, typedIntl = /^0\d{9}$/.test(typed) ? "61" + typed.slice(1) : typed;
-            if (typed && (pending || (typedIntl !== cur && typed !== cur))) { const m = await CL.api(`/api/core/workers/${encodeURIComponent(id)}/mobile`, { method: "POST", body: { phone: typed } }); id = m.id; }
+            if (typed && (pending || /^0\d{9}$/.test(cur) || (typedIntl !== cur && typed !== cur))) { const m = await CL.api(`/api/core/workers/${encodeURIComponent(id)}/mobile`, { method: "POST", body: { phone: typed } }); id = m.id; }
             delete body.phone;
             await CL.api(`/api/core/workers/${encodeURIComponent(id)}`, { method: "PUT", body });
           }
