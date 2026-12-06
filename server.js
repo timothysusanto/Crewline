@@ -876,14 +876,19 @@ const PORT = process.env.PORT || 3000;
 const avatarCache = new Map(); // phone -> { at, photo|null }
 app.get("/api/avatar/:phone", requireDashboardKey, async (req, res) => {
   try {
+    // People with no picture are remembered for 10 minutes — the pages ask for every crew member's
+    // face on every load, and each miss was a database read.
+    const missKey = `${req.tenantId}|${String(req.params.phone).replace(/\D/g, "")}`;
+    const miss = avatarCache.get(missKey);
+    if (miss && Date.now() - miss.at < 10 * 60 * 1000) { res.set("Cache-Control", "private, max-age=600"); return res.status(404).end(); }
     const staff = await staffStore.findByPhone(String(req.params.phone).replace(/\D/g, ""));
-    if (!staff || staff.tenantId !== req.tenantId || !staff.telegramChatId) { res.set("Cache-Control", "private, max-age=300"); return res.status(404).end(); }
+    if (!staff || staff.tenantId !== req.tenantId || !staff.telegramChatId) { avatarCache.set(missKey, { at: Date.now() }); res.set("Cache-Control", "private, max-age=600"); return res.status(404).end(); }
     let hit = avatarCache.get(staff.phone);
     if (!hit || Date.now() - hit.at > 60 * 60 * 1000) {
       hit = { at: Date.now(), photo: await require("./telegramClient").fetchProfilePhoto(staff.telegramChatId) };
       avatarCache.set(staff.phone, hit);
     }
-    if (!hit.photo) { res.set("Cache-Control", "private, max-age=600"); return res.status(404).end(); }
+    if (!hit.photo) { avatarCache.set(missKey, { at: Date.now() }); res.set("Cache-Control", "private, max-age=600"); return res.status(404).end(); }
     res.set({ "Content-Type": hit.photo.mimeType, "Cache-Control": "private, max-age=3600" });
     res.send(hit.photo.buffer);
   } catch (e) { res.status(404).end(); }

@@ -54,6 +54,7 @@ async function sendText(to, body, options = {}) {
     // Log the full error but don't crash the webhook — Meta retries on 5xx,
     // and a failed reply shouldn't take the whole pipe down.
     console.error("WhatsApp send failed:", res.status, JSON.stringify(json));
+    return { ...json, ok: false, reason: "whatsapp_failed" }; // callers must not count this as delivered
   }
 
   return json;
@@ -102,6 +103,7 @@ async function sendLocationRequest(to, body, options = {}) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     console.error("WhatsApp location request failed:", res.status, JSON.stringify(json));
+    return { ...json, ok: false, reason: "whatsapp_failed" };
   }
   return json;
 }

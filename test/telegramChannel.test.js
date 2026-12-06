@@ -241,3 +241,17 @@ test("clock in: a second tap doesn't open a second shift; clocking out on a brea
     await handleTelegramUpdate(dm({ text: "mon am pm, fri all" }), deps);
     assert.match(said(), /Saved for/);
   }));
+
+test("linking shows the roster published before they joined, tells the managers, and accepts an 04-saved number", () =>
+  withTelegramStub(async (calls) => {
+    const deps = buildDeps();
+    const { localDateIso, addDays } = require("../rosterStore");
+    deps.staffStore.upsert({ phone: "0498765432", tenantId: "demo-venue", name: "Sally", role: "staff" });
+    deps.staffStore.upsert({ phone: "61400000001", tenantId: "demo-venue", name: "Boss", role: "manager", telegramChatId: "900" });
+    await deps.rosterStore.addShift({ tenantId: "demo-venue", workerId: "0498765432", date: addDays(localDateIso(), 1), start: "15:00", end: "22:30", published: true });
+    const out = await handleTelegramUpdate(dm({ contact: { phone_number: "+61498765432", user_id: 555 } }), deps);
+    assert.equal(out, "linked");
+    assert.equal((await deps.staffStore.findByTelegramChatId("555")).name, "Sally");
+    assert.ok(calls.some((c) => c.body && c.body.chat_id === "555" && /Your shifts, next 2 weeks/.test(c.body.text || "")));
+    assert.ok(calls.some((c) => c.body && c.body.chat_id === "900" && /Sally is now connected on Telegram and has been sent their roster/.test(c.body.text || "")));
+  }));

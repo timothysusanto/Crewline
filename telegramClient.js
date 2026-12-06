@@ -29,7 +29,9 @@ async function call(method, payload, options = {}) {
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.ok === false) {
     // Log and carry on — a failed reply must not take the webhook down.
-    console.error(`Telegram ${method} failed:`, res.status, JSON.stringify(json));
+    // (Clearing buttons that are already gone is not a failure worth a log line.)
+    if (!/message is not modified/.test(json.description || "")) console.error(`Telegram ${method} failed:`, res.status, JSON.stringify(json));
+    return { ...json, ok: false };
   }
   return json;
 }

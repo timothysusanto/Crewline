@@ -95,10 +95,13 @@ async function availabilitySummary(tenantId, deps, now = new Date()) {
   const rows = [];
   for (const p of pool) rows.push({ p, doc: await availabilityStore.find(tenantId, p.phone, weekStart) });
   const answered = rows.filter((r) => isSubmitted(r.doc));
-  const waiting = rows.filter((r) => !isSubmitted(r.doc));
+  const silent = rows.filter((r) => !isSubmitted(r.doc));
+  const waiting = silent.filter((r) => r.p.telegramChatId);
+  const unlinked = silent.filter((r) => !r.p.telegramChatId);
   const lines = [`🗓 Next week, ${describeWeek(weekStart)} — ${answered.length} of ${rows.length} casuals answered.`];
   if (answered.length) lines.push("", ...answered.map((r) => `✅ ${r.p.name}: ${describeAnswer(r.doc)}`));
   if (waiting.length) lines.push("", `⏳ No answer yet: ${waiting.map((r) => r.p.name).join(", ")}`);
+  if (unlinked.length) lines.push("", `📵 Not on Telegram yet, so they can't be asked: ${unlinked.map((r) => r.p.name).join(", ")}`);
   return { text: lines.join("\n"), waiting: waiting.map((r) => r.p), weekStart };
 }
 
@@ -183,9 +186,10 @@ async function sweepWeeklyPings(tenantId, deps, sendOpts = {}, now = new Date())
     if (isSubmitted(doc)) continue;
 
     if (isAskDay && (!doc || !doc.askedAt)) {
-      await sendPing(staff, weekStart, deps, sendOpts, false);
-      await availabilityStore.markAsked(tenantId, staff.phone, weekStart, "askedAt");
-      result.asked += 1;
+      if (await sendPing(staff, weekStart, deps, sendOpts, false)) {
+        await availabilityStore.markAsked(tenantId, staff.phone, weekStart, "askedAt");
+        result.asked += 1;
+      }
       continue;
     }
 
@@ -231,10 +235,12 @@ async function sendPing(staff, weekStart, deps, sendOpts, chase) {
     const hasPattern = (previous && isSubmitted(previous) && Object.keys(previous.days || {}).length) || (staff.standingPattern && Object.keys(staff.standingPattern).length);
     const row = hasPattern ? [{ text: "🔁 Same again", data: "same" }, { text: "🚫 Can't work", data: "none" }] : [{ text: "🚫 Can't work", data: "none" }];
     const pick = pickButton(staff.tenantId, staff.phone, weekStart);
-    await sendButtons(staff.phone, buildPing({ staff, weekStart, previous, chase }), pick ? [pick, row] : [row], sendOpts);
+    const r = await sendButtons(staff.phone, buildPing({ staff, weekStart, previous, chase }), pick ? [pick, row] : [row], sendOpts);
+    return !(r && r.ok === false);
   } catch (err) {
     // One unreachable number must not stop the other 299 pings.
     console.error(`[availability] ping to ${staff.phone} failed:`, err.message);
+    return false;
   }
 }
 

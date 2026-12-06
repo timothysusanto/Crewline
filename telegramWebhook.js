@@ -104,6 +104,18 @@ async function handleTelegramUpdate(update, deps) {
       await tg.sendText(chatId, 
         `You're connected, ${record.name}. Use the buttons below: Clock in, Clock out, My roster — and More for everything else.`
       );
+      // Anything published before they linked never reached them: show their shifts now,
+      // and tell the managers they're on, so nobody has to check.
+      try {
+        const linkedStaff = { ...record, phone: record.phone || phone, telegramChatId: chatId };
+        const opts = { channel: "telegram", chatId };
+        const upcoming = deps.rosterStore && deps.rosterStore.listUpcomingForWorker ? await deps.rosterStore.listUpcomingForWorker(linkedStaff.tenantId, linkedStaff.phone, undefined, 14) : [];
+        if (upcoming.length) await require("./availabilityHandler").handleRosterQuery(linkedStaff.phone, linkedStaff, deps, opts);
+        const everyone = await staffStore.listByTenant(linkedStaff.tenantId);
+        for (const m of everyone.filter((p) => ["owner", "manager", "admin"].includes(p.role) && p.telegramChatId && p.phone !== linkedStaff.phone)) {
+          await tg.sendText(m.telegramChatId, `✅ ${record.name} is now connected on Telegram${upcoming.length ? " and has been sent their roster" : ""}.`);
+        }
+      } catch (err) { console.error("[telegram] after-link follow-up failed:", err.message); }
       return "linked";
     }
     await tg.sendContactRequest(

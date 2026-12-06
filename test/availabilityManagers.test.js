@@ -72,3 +72,25 @@ test("Friday afternoon digest goes to managers once", () =>
     assert.equal(digests.length, 1);
     assert.match(digests[0].body.text, /0 of 2 casuals answered/);
   }));
+
+test("a ping that can't be delivered isn't marked as asked, and the list says who isn't on Telegram", () =>
+  stub(async (calls) => {
+    const d = deps();
+    d.staffStore.upsert({ phone: "614", tenantId: "v", name: "Sally R", role: "staff", employmentType: "casual" }); // not linked
+    const r = await cap.sweepWeeklyPings("v", d, {}, new Date("2026-12-02T10:00:00"));
+    assert.equal(r.asked, 2); // Jane and Drina; Sally couldn't be reached
+    const doc = await d.availabilityStore.find("v", "614", "2026-12-07");
+    assert.ok(!doc || !doc.askedAt);
+    const s = await cap.availabilitySummary("v", d, now);
+    assert.match(s.text, /Not on Telegram yet, so they can't be asked: Sally R/);
+    assert.deepEqual(s.waiting.map((p) => p.name).sort(), ["Drina C", "Jane A"]);
+  }));
+
+test("a failed WhatsApp send reports ok:false so it is never counted as delivered", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: { message: "nope" } }) });
+  try {
+    const r = await require("../whatsappCloudApi").sendText("61400000000", "hi", { phoneNumberId: "1", token: "t" });
+    assert.equal(r.ok, false);
+  } finally { globalThis.fetch = real; }
+});
