@@ -14,7 +14,7 @@
 const { sendText, sendButtons, fetchMediaBinary } = require("./whatsapp");
 const { importRoster, commitShifts, parseHeader, mondayOf } = require("./rosterImport");
 
-const PENDING_TTL_MS = 15 * 60 * 1000;
+const PENDING_TTL_MS = 60 * 60 * 1000;
 const pending = new Map(); // phone -> { at, tenantId, shifts, filename }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -85,12 +85,17 @@ async function handleRosterFile(from, staff, doc, caption, tenantId, deps, sendO
 
 /** ADD / CANCEL while a roster is waiting. Returns true if it handled the message. */
 async function handleImportReply(from, body, tenantId, deps, sendOpts) {
-  const p = pending.get(from);
-  if (!p) return false;
-  if (Date.now() - p.at > PENDING_TTL_MS) { pending.delete(from); return false; }
   const word = body.trim().toLowerCase().replace(/[!.]+$/, "");
+  const ADD = ["add", "add it", "add roster", "update", "update roster"];
+  let p = pending.get(from);
+  if (p && Date.now() - p.at > PENDING_TTL_MS) { pending.delete(from); p = null; }
+  if (!p) {
+    // A tap on an old Update button (it expired, or the server restarted) used to fall through silently.
+    if (word === "add" || word === "update roster") { await sendText(from, "⚠️ That roster file is no longer waiting, so nothing was saved. Send the file again and tap ✅ Update roster.", sendOpts); return true; }
+    return false;
+  }
   if (word === "cancel" || word === "no") { pending.delete(from); await sendText(from, "Cancelled — nothing was added.", sendOpts); return true; }
-  if (["add", "add it", "add roster", "update", "update roster"].includes(word)) {
+  if (ADD.includes(word)) {
     pending.delete(from);
     const r = await commitShifts({ rosterStore: deps.rosterStore, tenantId: p.tenantId, shifts: p.shifts, listed: p.listed, dates: p.dates, actor: from, replace: true });
     const names = new Map((p.listed || []).map((x) => [String(x.workerId), x.name]));
