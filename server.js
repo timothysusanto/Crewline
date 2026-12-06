@@ -20,7 +20,7 @@ const { buildStores } = require("./stores");
 const { InMemoryPendingActions } = require("./pendingActions");
 const { normalizeGeofence, slugifySiteId, MIN_RADIUS_METERS, MAX_RADIUS_METERS } = require("./siteStore");
 const { verify: verifyLink, isConfigured: linksConfigured } = require("./signedLinks");
-const { gridModel, nextWeekStart } = require("./availabilityCapture");
+const { gridModel, nextWeekStart, notifyManagers, wantsAvailabilityPing } = require("./availabilityCapture");
 const { normalizeDays, declaredCellCount, isSubmitted } = require("./availabilityStore");
 const { weekStartOf, weekDates, BLOCKS, DAY_KEYS, normalizeBlocks } = require("./availabilityBlocks");
 
@@ -253,9 +253,12 @@ app.post("/api/availability/:token", async (req, res) => {
       return res.status(404).json({ error: "We can't find your record — please ask your manager." });
     }
 
-    const days = normalizeDays((req.body || {}).days, weekStart);
-    const doc = await availabilityStore.submit(tenantId, phone, weekStart, days, "grid");
+    const body = req.body || {};
+    const days = normalizeDays(body.days, weekStart);
+    const none = !Object.keys(days).length;
+    const doc = await availabilityStore.submit(tenantId, phone, weekStart, days, "grid", { maxHours: none ? null : body.maxHours, note: none ? null : body.note });
     res.json({ ok: true, cells: declaredCellCount(doc), submittedAt: doc.submittedAt });
+    notifyManagers(staff, weekStart, doc, deps); // after replying: the page shouldn't wait on Telegram
   } catch (err) {
     console.error("[availability] failed to submit:", err);
     res.status(500).json({ error: "Couldn't save that — please try again." });
@@ -285,10 +288,11 @@ app.get("/api/availability", requireDashboardKey, async (req, res) => {
     const weekStart = req.query.week
       ? weekStartOf(`${String(req.query.week)}T12:00:00`)
       : nextWeekStart();
-    const [docs, staff] = await Promise.all([
+    const [docs, everyone] = await Promise.all([
       availabilityStore.listByWeek(req.tenantId, weekStart),
       staffStore.listByTenant(req.tenantId),
     ]);
+    const staff = everyone.filter(wantsAvailabilityPing); // only casuals are asked — managers and full-timers aren't "silent"
 
     const byPhone = new Map(docs.map((d) => [d.phone, d]));
     // 7 × 3 counts of people who said yes.
@@ -318,6 +322,8 @@ app.get("/api/availability", requireDashboardKey, async (req, res) => {
       unknown: silent.map((s) => ({ phone: s.phone, name: s.name })),
       // Per person, for the roster grid: which blocks they said they can work each day ({} = can't work that week).
       people: Object.fromEntries(answered.map((s) => [s.phone, byPhone.get(s.phone).days || {}])),
+      // Max hours and their own words ("only after 5pm"), for the roster page.
+      extras: Object.fromEntries(answered.map((s) => [s.phone, { maxHours: byPhone.get(s.phone).maxHours || null, note: byPhone.get(s.phone).note || null }])),
     });
   } catch (err) {
     console.error("[availability] failed to load week:", err);

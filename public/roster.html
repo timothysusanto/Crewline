@@ -115,7 +115,7 @@ const E = CL.esc;
 const API = "/api/core";
 let DEMO = false;
 let weekStart = CL.mondayOf(CL.today());
-let workers = [], shifts = [], costing = null, payWeek = null, avail = {};
+let workers = [], shifts = [], costing = null, payWeek = null, avail = {}, availExtra = {}, availWaiting = new Set();
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /* ---------- demo fallback (no Firestore) ---------- */
@@ -155,6 +155,8 @@ async function load() {
     const [r, w, a, av] = await Promise.all([CL.api(`${API}/roster?weekStart=${weekStart}`), CL.api(`${API}/workers`), CL.api(`${API}/wallet-alerts`).catch(() => ({ alerts: [] })), CL.api(`/api/availability?week=${weekStart}`).catch(() => null)]);
     workers = w.workers; shifts = r.shifts; costing = r.costing; DEMO = false; $("demoTag").style.display = "none";
     avail = (av && av.people) || {}; // what casuals said they can work this week
+    availExtra = (av && av.extras) || {}; // their max hours and note
+    availWaiting = new Set(((av && av.unknown) || []).map((p) => p.phone)); // casuals who haven't answered
     renderAlerts(a.alerts || []);
   } catch (e) {
     if (e.status === 401) return;
@@ -189,7 +191,10 @@ function render() {
   $("headRow").innerHTML = h;
   const salaried = (w) => w.employmentType === "fulltime" && w.payType === "salary";
   $("bodyRows").innerHTML = workers.map((w) => {
-    let row = `<td class="who" data-w="${E(w.id)}"><div class="nm"><span class="dot ${w.credentialStatus || "ok"}"></span><span class="ellipsis">${E(w.name)}</span></div><div class="meta">${salaried(w) ? "salary" : (w.level || "—") + " · " + etShort(w.employmentType)}${w.department ? " · " + w.department.slice(0, 3) : ""}</div></td>`;
+    const ex = availExtra[w.id];
+    const said = ex && (ex.maxHours || ex.note) ? `<div class="meta ellipsis" title="${E(ex.note || "")}" style="color:#1a7f37">🗓 ${[ex.maxHours ? "max " + ex.maxHours + "h" : "", ex.note ? E(ex.note) : ""].filter(Boolean).join(" · ")}</div>`
+      : availWaiting.has(w.id) ? '<div class="meta" style="color:#b26a00">🗓 no answer yet</div>' : "";
+    let row = `<td class="who" data-w="${E(w.id)}"><div class="nm"><span class="dot ${w.credentialStatus || "ok"}"></span><span class="ellipsis">${E(w.name)}</span></div><div class="meta">${salaried(w) ? "salary" : (w.level || "—") + " · " + etShort(w.employmentType)}${w.department ? " · " + w.department.slice(0, 3) : ""}</div>${said}</td>`;
     for (let i = 0; i < 7; i++) {
       const d = CL.addDays(weekStart, i);
       const cell = shifts.filter((s) => s.workerId === w.id && s.date === d);

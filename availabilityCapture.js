@@ -33,6 +33,8 @@ const ASK_DAY = 3;
 const CHASE_DAY = 5;
 /** Not before this hour, so nobody is pinged at 3am. */
 const PING_HOUR = 9;
+/** Friday afternoon: the managers' list of who answered — after the morning chase has had time to land. */
+const DIGEST_HOUR = 14;
 
 /** The week the weekly ping is about: always the one after the current week. */
 function nextWeekStart(now = new Date()) {
@@ -43,13 +45,80 @@ function nextWeekStart(now = new Date()) {
 
 /* ------------------------------------------------------------- the ping text */
 
-function linkLine(tenantId, phone, weekStart) {
-  if (!linksConfigured()) {
-    // Degrade to shorthand rather than sending a broken link. The operator sees
-    // why in the logs; the staff member still has a way to answer.
-    return 'Or type it, e.g. "mon am pm, wed night, fri all".';
+/** Without signed links there is no page to open, so say how to type it instead. */
+function linkLine() {
+  return linksConfigured() ? "" : 'Or type it, e.g. "mon am pm, wed night, fri all".';
+}
+
+/** The page as a button — a long signed URL pasted into the chat is unreadable. */
+function pickButton(tenantId, phone, weekStart) {
+  return linksConfigured() ? [{ text: "✏️ Choose my shifts", url: availabilityLink(tenantId, phone, weekStart) }] : null;
+}
+
+/** "Mon PM/Night, Wed all day · max 24 hrs · only after 5pm" — how an answer reads to a manager. */
+function describeAnswer(doc) {
+  if (!isSubmitted(doc)) return "no answer yet";
+  const days = Object.keys(doc.days || {}).length ? describeDays(doc.days).replace(/AM\/PM\/Night/g, "all day") : "can't work";
+  return [days, doc.maxHours ? `max ${doc.maxHours} hrs` : "", doc.note ? `"${doc.note}"` : ""].filter(Boolean).join(" · ");
+}
+
+function managersOf(everyone, exceptPhone) {
+  return everyone.filter((p) => ["owner", "manager", "admin"].includes(p.role) && p.active !== false && p.phone !== exceptPhone);
+}
+
+/**
+ * Tells the managers the moment someone answers, so nobody has to go looking — or chase a person
+ * who has already replied. Never throws: a failed heads-up must not lose the answer.
+ */
+async function notifyManagers(staff, weekStart, doc, deps) {
+  try {
+    const { staffStore } = deps;
+    if (!staffStore || !staffStore.listByTenant) return 0;
+    const everyone = await staffStore.listByTenant(staff.tenantId);
+    let sent = 0;
+    for (const m of managersOf(everyone, staff.phone)) {
+      const r = await sendText(m.phone, `🗓 ${staff.name} — ${describeWeek(weekStart)}: ${describeAnswer(doc)}`, {});
+      if (!r || r.ok !== false) sent++;
+    }
+    return sent;
+  } catch (err) {
+    console.error("[availability] manager heads-up failed:", err.message);
+    return 0;
   }
-  return `Or tap to change it: ${availabilityLink(tenantId, phone, weekStart)}`;
+}
+
+/** Who's answered for next week and who hasn't — for managers, from the menu or the Friday digest. */
+async function availabilitySummary(tenantId, deps, now = new Date()) {
+  const { staffStore, availabilityStore } = deps;
+  const weekStart = nextWeekStart(now);
+  const pool = (await staffStore.listByTenant(tenantId)).filter(wantsAvailabilityPing);
+  const rows = [];
+  for (const p of pool) rows.push({ p, doc: await availabilityStore.find(tenantId, p.phone, weekStart) });
+  const answered = rows.filter((r) => isSubmitted(r.doc));
+  const waiting = rows.filter((r) => !isSubmitted(r.doc));
+  const lines = [`🗓 Next week, ${describeWeek(weekStart)} — ${answered.length} of ${rows.length} casuals answered.`];
+  if (answered.length) lines.push("", ...answered.map((r) => `✅ ${r.p.name}: ${describeAnswer(r.doc)}`));
+  if (waiting.length) lines.push("", `⏳ No answer yet: ${waiting.map((r) => r.p.name).join(", ")}`);
+  return { text: lines.join("\n"), waiting: waiting.map((r) => r.p), weekStart };
+}
+
+/** Manager menu: "Who's free next week". */
+async function handleWhosFree(from, staff, deps, sendOpts = {}, now = new Date()) {
+  const s = await availabilitySummary(staff.tenantId, deps, now);
+  if (s.waiting.length) await sendButtons(from, s.text, [[{ text: `📣 Remind the ${s.waiting.length} who haven't`, data: "nudge" }]], sendOpts);
+  else await sendText(from, s.text, sendOpts);
+  return true;
+}
+
+/** Manager taps "Remind": the same ping again to everyone still silent — no typing it out by hand. */
+async function handleNudge(from, staff, deps, sendOpts = {}, now = new Date()) {
+  const s = await availabilitySummary(staff.tenantId, deps, now);
+  for (const p of s.waiting) {
+    await sendPing(p, s.weekStart, deps, {}, true);
+    await deps.availabilityStore.markAsked(staff.tenantId, p.phone, s.weekStart, "chasedAt");
+  }
+  await sendText(from, s.waiting.length ? `📣 Reminder sent to ${s.waiting.map((p) => p.name).join(", ")}. You'll get a message as each one answers.` : "Everyone has answered 👍", sendOpts);
+  return true;
 }
 
 /**
@@ -74,11 +143,11 @@ function buildPing({ staff, weekStart, previous, chase }) {
     lines.push(`You normally work ${describePattern(standing)}.`);
     lines.push('Tap Same again to confirm that, or Can\'t work if you\'re not available.');
   } else {
-    lines.push("Tell us which shifts you can work so your manager can roster you.");
-    lines.push('Tap Can\'t work if you\'re not available next week.');
+    lines.push("Tap Choose my shifts to tell your manager when you can work — you can add your max hours too.");
   }
 
-  lines.push(linkLine(staff.tenantId, staff.phone, weekStart));
+  const fallback = linkLine();
+  if (fallback) lines.push(fallback);
   return lines.join("\n");
 }
 
@@ -128,6 +197,23 @@ async function sweepWeeklyPings(tenantId, deps, sendOpts = {}, now = new Date())
     }
   }
 
+  // Friday: the managers get one list of who answered and who didn't, so the roster can be built.
+  if (isChaseDay && now.getHours() >= DIGEST_HOUR) {
+    const marker = await availabilityStore.find(tenantId, "_digest", weekStart);
+    if (!marker || !marker.askedAt) {
+      await availabilityStore.markAsked(tenantId, "_digest", weekStart, "askedAt");
+      try {
+        const s = await availabilitySummary(tenantId, deps, now);
+        const everyone = await staffStore.listByTenant(tenantId);
+        for (const m of managersOf(everyone)) {
+          if (s.waiting.length) await sendButtons(m.phone, s.text, [[{ text: `📣 Remind the ${s.waiting.length} who haven't`, data: "nudge" }]], sendOpts);
+          else await sendText(m.phone, s.text, sendOpts);
+        }
+        result.digested = true;
+      } catch (err) { console.error("[availability] Friday digest failed:", err.message); }
+    }
+  }
+
   if (result.asked || result.chased) {
     console.log(
       `[availability] week ${weekStart}: asked ${result.asked}, chased ${result.chased}`
@@ -144,7 +230,8 @@ async function sendPing(staff, weekStart, deps, sendOpts, chase) {
     );
     const hasPattern = (previous && isSubmitted(previous) && Object.keys(previous.days || {}).length) || (staff.standingPattern && Object.keys(staff.standingPattern).length);
     const row = hasPattern ? [{ text: "🔁 Same again", data: "same" }, { text: "🚫 Can't work", data: "none" }] : [{ text: "🚫 Can't work", data: "none" }];
-    await sendButtons(staff.phone, buildPing({ staff, weekStart, previous, chase }), [row], sendOpts);
+    const pick = pickButton(staff.tenantId, staff.phone, weekStart);
+    await sendButtons(staff.phone, buildPing({ staff, weekStart, previous, chase }), pick ? [pick, row] : [row], sendOpts);
   } catch (err) {
     // One unreachable number must not stop the other 299 pings.
     console.error(`[availability] ping to ${staff.phone} failed:`, err.message);
@@ -166,14 +253,11 @@ async function handleAvailabilityMenu(from, staff, deps, sendOpts = {}, now = ne
   const { availabilityStore } = deps;
   const weekStart = nextWeekStart(now);
   const doc = availabilityStore ? await availabilityStore.find(staff.tenantId, from, weekStart) : null;
-  const said = !isSubmitted(doc) ? "You haven't answered yet."
-    : Object.keys(doc.days || {}).length ? `You said: ${describeDays(doc.days)}.` : "You said you can't work that week.";
-  await sendButtons(
-    from,
-    `🗓 Next week, ${describeWeek(weekStart)}.\n${said}\n${linkLine(staff.tenantId, from, weekStart)}`,
-    [[{ text: "🔁 Same as last time", data: "same" }, { text: "🚫 Can't work that week", data: "none" }]],
-    sendOpts
-  );
+  const said = !isSubmitted(doc) ? "You haven't answered yet." : `You said: ${describeAnswer(doc)}.`;
+  const pick = pickButton(staff.tenantId, from, weekStart);
+  const rows = [[{ text: "🔁 Same as last time", data: "same" }, { text: "🚫 Can't work", data: "none" }]];
+  if (pick) rows.unshift(pick);
+  await sendButtons(from, `🗓 Next week, ${describeWeek(weekStart)}.\n${said}${linkLine() ? `\n${linkLine()}` : ""}`, rows, sendOpts);
   return true;
 }
 
@@ -219,12 +303,10 @@ async function handleSameAgain(from, staff, deps, sendOpts = {}, now = new Date(
     return true;
   }
 
-  await availabilityStore.submit(staff.tenantId, from, weekStart, days, source);
-  await sendText(
-    from,
-    `Saved for ${describeWeek(weekStart)}: ${describeDays(days)}.\nYour manager sees this when building the roster.`,
-    sendOpts
-  );
+  const extra = previous ? { maxHours: previous.maxHours || null, note: previous.note || null } : {};
+  const doc = await availabilityStore.submit(staff.tenantId, from, weekStart, days, source, extra);
+  await sendText(from, `Saved for ${describeWeek(weekStart)}: ${describeAnswer(doc)}.\nYour manager has been told.`, sendOpts);
+  await notifyManagers(staff, weekStart, doc, deps);
   return true;
 }
 
@@ -236,13 +318,14 @@ async function handleSameAgain(from, staff, deps, sendOpts = {}, now = new Date(
 async function handleNotAvailable(from, staff, deps, sendOpts = {}, now = new Date()) {
   const { availabilityStore } = deps;
   const weekStart = nextWeekStart(now);
-  await availabilityStore.submitNone(staff.tenantId, from, weekStart, "shorthand");
+  const doc = await availabilityStore.submit(staff.tenantId, from, weekStart, {}, "shorthand", { maxHours: null, note: null });
   await sendText(
     from,
-    `Noted — you're down as not available for ${describeWeek(weekStart)}. ` +
-      'Tap More, then Next week\'s availability, any time if that changes.',
+    `Noted — you're down as not available for ${describeWeek(weekStart)}. Your manager has been told.\n` +
+      'Tap More, then Next week\'s availability, if that changes.',
     sendOpts
   );
+  await notifyManagers(staff, weekStart, doc, deps);
   return true;
 }
 
@@ -263,9 +346,9 @@ async function handleShorthand(from, staff, body, deps, sendOpts = {}, now = new
 
   const weekStart = nextWeekStart(now);
   const days = expandPattern(pattern, weekStart);
-  await availabilityStore.submit(staff.tenantId, from, weekStart, days, "shorthand");
-
-  await sendText(from, `Saved for ${describeWeek(weekStart)}: ${describeDays(days)}.`, sendOpts);
+  const doc = await availabilityStore.submit(staff.tenantId, from, weekStart, days, "shorthand");
+  await sendText(from, `Saved for ${describeWeek(weekStart)}: ${describeAnswer(doc)}. Your manager has been told.`, sendOpts);
+  await notifyManagers(staff, weekStart, doc, deps);
   return true;
 }
 
@@ -284,6 +367,8 @@ function gridModel(doc, weekStart) {
       selected: normalizeBlocks(days[dateIso]),
     })),
     submittedAt: (doc && doc.submittedAt) || null,
+    maxHours: (doc && doc.maxHours) || null,
+    note: (doc && doc.note) || "",
   };
 }
 
@@ -296,6 +381,11 @@ module.exports = {
   handleNotAvailable,
   handleShorthand,
   handleAvailabilityMenu,
+  handleWhosFree,
+  handleNudge,
+  notifyManagers,
+  describeAnswer,
+  availabilitySummary,
   wantsAvailabilityPing,
   gridModel,
   SAME_RE,

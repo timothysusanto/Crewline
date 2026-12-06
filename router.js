@@ -8,7 +8,7 @@ const { handleFixMessage, handleFixVoice } = require("./timesheetRequests");
 const { handleRosterReply, looksLikeRosterReply } = require("./rosterReplyHandler");
 const {
   looksLikeAvailabilityReply, handleSameAgain, handleNotAvailable,
-  handleShorthand, handleAvailabilityMenu, SAME_RE, NONE_RE,
+  handleShorthand, handleAvailabilityMenu, handleWhosFree, handleNudge, SAME_RE, NONE_RE,
 } = require("./availabilityCapture");
 
 /**
@@ -33,7 +33,7 @@ const LABELS = {
   "my roster": "roster", "shifts": "roster", "my shifts": "roster",
   more: "menu", help: "menu", hi: "menu", hello: "menu", hey: "menu", start: "menu",
   "fix a timesheet": "fix", "fix timesheet": "fix", "my wallet": "wallet", training: "train", courses: "enrol", "invite staff": "invite",
-  "my availability": "availability", avail: "availability",
+  "my availability": "availability", avail: "availability", "who's free next week": "whosfree", "whos free": "whosfree",
 };
 /** "🟢 Clock in" -> "in"; anything else comes back trimmed and lower-cased, as before. */
 function normalise(raw) {
@@ -51,6 +51,7 @@ async function sendMenu(from, staff, lead, sendOpts) {
   ];
   // Availability is for casuals — permanent staff are rostered on their contract.
   if (!["fulltime", "parttime"].includes(staff.employmentType)) rows.push([{ text: "🗓 Next week's availability", data: "m:availability" }]);
+  if (boss) rows.push([{ text: "🗓 Who's free next week", data: "m:whosfree" }]);
   if (boss && sendOpts.channel === "telegram") rows.push([{ text: "📨 Invite staff", data: "m:invite" }]);
   const tips = [
     "📷 Send a photo of a certificate to file it in your wallet.",
@@ -112,6 +113,15 @@ async function handleIncoming(message, deps, tenantContext = null) {
     }
     if (body === "back") {
       await endBreak(from, staff, deps, sendOpts);
+      return;
+    }
+    const isBoss = ["owner", "manager", "admin"].includes(staff.role);
+    if (body === "whosfree" && isBoss) {
+      await handleWhosFree(from, staff, deps, sendOpts);
+      return;
+    }
+    if (body === "nudge" && isBoss) {
+      await handleNudge(from, staff, deps, sendOpts);
       return;
     }
     if (body === "availability") {

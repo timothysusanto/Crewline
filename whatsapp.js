@@ -94,8 +94,9 @@ async function sendButtons(to, body, rows, options = {}) {
   const pick = await pickChannel(to, options);
   if (!pick) return undeliverable(to);
   if (pick.channel === "telegram") return tg.sendButtons(pick.chatId, body, rows);
-  const words = rows.flat().map((b) => String(b.data).toUpperCase());
-  return wa.sendText(to, `${body}\n\nReply: ${words.join(" · ")}`, options);
+  const words = rows.flat().filter((b) => !b.url).map((b) => String(b.data).toUpperCase());
+  const links = rows.flat().filter((b) => b.url).map((b) => `${b.text}: ${b.url}`);
+  return wa.sendText(to, [body, links.join("\n"), words.length ? `Reply: ${words.join(" · ")}` : ""].filter(Boolean).join("\n\n"), options);
 }
 
 /** Photo download. `options.channel` says whose file ID this is. */

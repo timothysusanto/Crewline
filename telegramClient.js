@@ -89,7 +89,7 @@ async function sendButtons(chatId, body, rows, options = {}) {
       chat_id: chatId,
       text: parts[parts.length - 1] || "",
       reply_markup: {
-        inline_keyboard: rows.map((r) => (Array.isArray(r) ? r : [r]).map((b) => ({ text: b.text, callback_data: String(b.data).slice(0, 64) }))),
+        inline_keyboard: rows.map((r) => (Array.isArray(r) ? r : [r]).map((b) => (b.url ? { text: b.text, url: b.url } : { text: b.text, callback_data: String(b.data).slice(0, 64) }))),
       },
     },
     options

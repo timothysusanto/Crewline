@@ -96,13 +96,20 @@
               </button>`).join("")}
           </div>
         </div>`).join("")}
+      <div class="day">
+        <div class="day-name">Anything else?</div>
+        <label class="hint" style="display:block;margin:6px 0 4px">Most hours you can work this week</label>
+        <input id="maxHours" type="number" inputmode="numeric" min="1" max="80" placeholder="e.g. 24" value="${model.maxHours || ""}" style="width:100%;font-size:16px;padding:10px;border:1px solid #ccc;border-radius:10px;box-sizing:border-box">
+        <label class="hint" style="display:block;margin:10px 0 4px">Note for your manager</label>
+        <input id="note" type="text" maxlength="200" placeholder="e.g. Mon and Tue only from 5pm" value="${esc(model.note || "")}" style="width:100%;font-size:16px;padding:10px;border:1px solid #ccc;border-radius:10px;box-sizing:border-box">
+      </div>
     `;
     document.getElementById("bar").style.display = "";
     paint();
   }
 
   function hoursFor(block) {
-    return { AM: "6am–2pm", PM: "2pm–10pm", NIGHT: "10pm–6am" }[block] || "";
+    return { AM: "morning, to 2pm", PM: "2pm–10pm", NIGHT: "after 10pm" }[block] || "";
   }
 
   function toggle(dateIso, block) {
@@ -161,7 +168,7 @@
       const res = await fetch(`/api/availability/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ days }),
+        body: JSON.stringify({ days, maxHours: (document.getElementById("maxHours") || {}).value || null, note: (document.getElementById("note") || {}).value || null }),
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Couldn't save.");
@@ -184,7 +191,7 @@
           : `${cells} shift${cells === 1 ? "" : "s"} for the week of ${esc(model.weekLabel)}.`}</p>
         <p class="hint">${none
           ? "Message us any time if that changes."
-          : "Your manager builds the roster from this. You can close this page."}</p>
+          : "Your manager has been sent this. You can close this page."}</p>
       </div>`;
   }
 

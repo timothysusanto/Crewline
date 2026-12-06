@@ -55,6 +55,21 @@ function emptyDoc(tenantId, phone, weekStart) {
   };
 }
 
+/**
+ * The two things a grid can't say: "no more than 24 hours" and "only after 5pm".
+ * Only the keys given are changed; null clears one.
+ */
+function cleanExtra(extra) {
+  const out = {};
+  if (!extra) return out;
+  if ("maxHours" in extra) {
+    const n = Number(extra.maxHours);
+    out.maxHours = extra.maxHours === null || extra.maxHours === "" || !Number.isFinite(n) || n <= 0 ? null : Math.min(80, Math.round(n));
+  }
+  if ("note" in extra) out.note = extra.note ? String(extra.note).replace(/\s+/g, " ").trim().slice(0, 200) || null : null;
+  return out;
+}
+
 /** Keeps only real dates of the week, with canonical block lists. */
 function normalizeDays(days, weekStart) {
   const valid = new Set(weekDates(weekStart));
@@ -136,9 +151,10 @@ class InMemoryAvailabilityStore {
    * Records a human answer. This is the only way `submittedAt` gets set, which
    * is what keeps "we asked" and "they answered" distinguishable.
    */
-  async submit(tenantId, phone, weekStart, days, source) {
+  async submit(tenantId, phone, weekStart, days, source, extra = {}) {
     const id = docId(tenantId, phone, weekStart);
     const existing = this._docs.get(id) || emptyDoc(tenantId, phone, weekStart);
+    Object.assign(existing, cleanExtra(extra));
     existing.days = normalizeDays(days, weekStart);
     existing.source = SOURCES.includes(source) ? source : "operator";
     existing.submittedAt = new Date().toISOString();
@@ -218,9 +234,10 @@ class FirestoreAvailabilityStore {
     return (await this.find(tenantId, phone, weekStart)) || emptyDoc(tenantId, phone, weekStart);
   }
 
-  async submit(tenantId, phone, weekStart, days, source) {
+  async submit(tenantId, phone, weekStart, days, source, extra = {}) {
     const ref = this.collection.doc(docId(tenantId, phone, weekStart));
     const patch = {
+      ...cleanExtra(extra),
       tenantId,
       phone,
       weekStart,

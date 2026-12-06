@@ -405,7 +405,7 @@ test("the ping is confirm-or-amend, not a blank form", async () => {
     weekStart: "2026-08-17", previous: null, chase: false,
   });
   assert.doesNotMatch(blank, /Last week|normally work/);
-  assert.match(blank, /Tap Can't work/);
+  assert.match(blank, /Choose my shifts/);
 
   assert.match(buildPing({ staff, weekStart: "2026-08-17", previous, chase: true }), /reminder/i);
 });
