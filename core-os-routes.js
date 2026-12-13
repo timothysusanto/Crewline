@@ -140,13 +140,31 @@ module.exports = function coreOS({ db, sendMessage, tenantStore }) {
     } catch (e) { err(res, e); }
   });
 
+  // Arrange the roster: each person's section (Breakfast, IRD & Bar, Miss Mi…) and place in the list.
+  // Body: { items: [{ id, section, sortOrder }] } — only these two fields change.
+  router.post("/workers/arrange", async (req, res) => {
+    try {
+      const items = Array.isArray(req.body && req.body.items) ? req.body.items.slice(0, 500) : [];
+      if (!items.length) return res.status(400).json({ error: "items is required" });
+      let saved = 0;
+      for (const it of items) {
+        const patch = {};
+        if (it.section !== undefined) patch.section = it.section ? String(it.section).replace(/\s+/g, " ").trim().slice(0, 40) || null : null;
+        if (it.sortOrder !== undefined && Number.isFinite(Number(it.sortOrder))) patch.sortOrder = Math.round(Number(it.sortOrder));
+        if (!Object.keys(patch).length) continue;
+        try { await W(req).doc(String(it.id)).update({ ...patch, updatedAt: now() }); saved++; } catch (e) { if (e.message !== "NOT_FOUND") throw e; }
+      }
+      res.json({ ok: true, saved });
+    } catch (e) { err(res, e); }
+  });
+
   router.put("/workers/:id", async (req, res) => {
     try {
       const ref = W(req).doc(req.params.id);
       const doc = await ref.get();
       if (!doc.exists) return res.status(404).json({ error: "Worker not found" });
       if (req.isTeam && PP.touchesSalary(doc.data(), req.body)) return res.status(403).json({ error: PP.LOCKED });
-      const allowed = ["name", "employmentType", "level", "awardCode", "active", "role"];
+      const allowed = ["name", "employmentType", "level", "awardCode", "active", "role", "section", "title", "sortOrder"];
       const patch = {};
       for (const k of allowed) if (req.body[k] !== undefined) patch[k] = req.body[k];
       const merged0 = { ...doc.data(), ...patch };

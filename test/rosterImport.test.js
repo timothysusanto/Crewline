@@ -202,3 +202,32 @@ test("the grid reports everyone listed (even empty rows), the file's dates, and 
   assert.equal(tue.unpaidBreakMins, 60);
   assert.equal(tue.role, "Grill");
 });
+
+test("the file sets crew order, job titles and a guessed section for people not placed yet", async () => {
+  const c = (text, x) => ({ text, c: x });
+  const row = (y, ...cells) => Object.assign(cells, { y });
+  const rows = [row(900, c("Name", 40), c("Role", 120), c("Mon", 200), c("Tue", 300), c("Wed", 400)),
+    row(800, c("Timothy Susanto", 40), c("Exec Chef", 120), c("1100", 200), c("1100", 300)),
+    row(700, c("Nitin D", 40), c("CDP", 120), c("0530-1336", 200), c("0530-1336", 300)),
+    row(600, c("Prasanth D", 40), c("CDP", 120), c("1500-2230 Fryer", 300), c("1500-2230 Fryer", 400)),
+    row(500, c("Rafael M", 40), c("Commis", 120), c("1500-2230", 300), c("1500-2230 IRD/BAR", 400)),
+    row(400, c("Susanti F", 40), c("KS", 120), c("1700-0000", 200)),
+    row(300, c("Drina C", 40), c("Commis", 120))];
+  const staff = ["Timothy Susanto", "Nitin D", "Prasanth D", "Rafael M", "Susanti F", "Drina C"].map((name, i) => ({ name, phone: String(i + 1) }));
+  const r = R.parseRows(rows, staff, { today: "2026-11-29", weekStart: "2026-11-30" });
+  const by = Object.fromEntries(r.listed.map((p) => [p.name, p]));
+  assert.deepEqual(r.listed.map((p) => p.name), ["Timothy Susanto", "Nitin D", "Prasanth D", "Rafael M", "Susanti F", "Drina C"]);
+  assert.equal(by["Timothy Susanto"].title, "Exec Chef");
+  assert.deepEqual(r.listed.map((p) => p.section), ["Management", "Breakfast & C&E", "Miss Mi", "IRD & Bar", "Kitchen Steward", null]);
+
+  const { InMemoryStaffStore } = require("../store");
+  const store = new InMemoryStaffStore();
+  staff.forEach((s) => store.upsert({ ...s, tenantId: "v" }));
+  await store.updateFields("3", { section: "IRD & Bar" }); // set by hand: kept
+  await R.applyCrewLayout(store, "v", r.listed);
+  const prasanth = await store.findByPhone("3");
+  assert.equal(prasanth.section, "IRD & Bar");
+  assert.equal(prasanth.sortOrder, 20);
+  assert.equal((await store.findByPhone("1")).section, "Management");
+  assert.equal((await store.findByPhone("6")).section, undefined);
+});

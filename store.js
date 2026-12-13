@@ -88,6 +88,14 @@ class InMemoryStaffStore {
     return [...this._staff.values()].filter((s) => s.tenantId === tenantId);
   }
 
+  /** Changes a few fields (section, title, sortOrder…) on an existing record. */
+  async updateFields(phone, patch) {
+    const staff = this._staff.get(phone);
+    if (!staff) throw new Error("STAFF_NOT_FOUND");
+    Object.assign(staff, patch);
+    return staff;
+  }
+
   /**
    * Sets recurring weekly availability, e.g. ["mon","tue","fri"].
    * Empty array = explicitly available on no recurring days.
@@ -171,6 +179,11 @@ class FirestoreStaffStore {
   async listByTenant(tenantId) {
     const snap = await this.collection.where("tenantId", "==", tenantId).get();
     return snap.docs.map((doc) => ({ phone: doc.id, ...doc.data() }));
+  }
+
+  /** Changes a few fields (section, title, sortOrder…) on an existing record. */
+  async updateFields(phone, patch) {
+    await this.collection.doc(phone).update(patch);
   }
 
   async setAvailabilityDays(phone, days) {

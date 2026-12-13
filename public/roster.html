@@ -19,6 +19,13 @@
   table.roster th.today { color: var(--ember); }
   table.roster td.who, table.roster th.who { position: sticky; left: 0; z-index: 3; background: var(--docket); min-width: 112px; max-width: 132px; padding: 8px 8px; border-right: 1px solid var(--line); box-shadow: 4px 0 8px -6px rgba(0,0,0,.25); }
   table.roster th.who { z-index: 4; }
+  table.roster tr.sec td { background: var(--ink, #16181d); color: #fff; font-weight: 800; font-size: 12px; letter-spacing: .02em; padding: 6px 8px; position: sticky; left: 0; }
+  table.roster tr.sec td span { opacity: .7; font-weight: 600; margin-left: 6px; }
+  .arr-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .arr-row .nm { flex: 1 1 auto; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .arr-row select { flex: 0 0 132px; font-size: 16px; min-height: 40px; }
+  .arr-row button { flex: 0 0 40px; min-height: 40px; }
+  .arr-h { margin: 16px 0 2px; font-weight: 800; }
   table.roster td.who .nm { font-weight: 800; font-size: 13.5px; line-height: 1.2; display: flex; align-items: center; gap: 5px; }
   table.roster td.who .meta { font-size: 11px; color: var(--ink-2); font-family: var(--font-docket); margin-top: 2px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: 0 0 auto; }
@@ -77,7 +84,7 @@
   </div>
 
   <div class="section">
-    <h2>The week <span class="spacer"></span><button class="link" id="importBtn" type="button">⬆ Import file</button> <button class="link" id="addWorkerBtn" type="button">+ Crew</button></h2>
+    <h2>The week <span class="spacer"></span><button class="link" id="importBtn" type="button">⬆ Import file</button> <button class="link" id="arrangeBtn" type="button">☰ Arrange</button> <button class="link" id="addWorkerBtn" type="button">+ Crew</button></h2>
     <input type="file" id="importFile" hidden accept=".xlsx,.xlsm,.csv,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
     <div class="gridwrap"><table class="roster" aria-label="Weekly roster"><thead><tr id="headRow"></tr></thead><tbody id="bodyRows"></tbody></table></div>
     <div class="legend"><span><i style="background:var(--steel)"></i>draft</span><span><i style="background:var(--green)"></i>published · ✓ confirmed</span><span><i style="background:var(--amber)"></i>swap asked</span><span>tap an empty cell to add · tap a shift to change it</span></div>
@@ -153,7 +160,7 @@ function demoRosterCost() {
 async function load() {
   try {
     const [r, w, a, av] = await Promise.all([CL.api(`${API}/roster?weekStart=${weekStart}`), CL.api(`${API}/workers`), CL.api(`${API}/wallet-alerts`).catch(() => ({ alerts: [] })), CL.api(`/api/availability?week=${weekStart}`).catch(() => null)]);
-    workers = w.workers.slice().sort((a, b) => (a.name || "").localeCompare(b.name || "")); shifts = r.shifts; costing = r.costing; DEMO = false; $("demoTag").style.display = "none";
+    workers = arrange(w.workers); shifts = r.shifts; costing = r.costing; DEMO = false; $("demoTag").style.display = "none";
     avail = (av && av.people) || {}; // what casuals said they can work this week
     availExtra = (av && av.extras) || {}; // their max hours and note
     availWaiting = new Set(((av && av.unknown) || []).map((p) => p.phone)); // casuals who haven't answered
@@ -169,6 +176,20 @@ async function load() {
 async function loadPay() {
   try { payWeek = await CL.api(`/api/pay/week?start=${weekStart}`); } catch { payWeek = null; }
   renderDocket();
+}
+
+/* ---------- sections ---------- */
+// The usual groups, top to bottom; a venue's own section names follow, then anyone not placed yet.
+const SECTIONS = ["Management", "Breakfast & C&E", "IRD & Bar", "Miss Mi", "Kitchen Steward"];
+function sectionList(list) {
+  const extra = [...new Set(list.map((w) => w.section).filter((s) => s && !SECTIONS.includes(s)))].sort();
+  return [...SECTIONS, ...extra];
+}
+function arrange(list) {
+  const order = sectionList(list);
+  const rank = (w) => (w.section ? order.indexOf(w.section) : order.length);
+  const so = (w) => (Number.isFinite(Number(w.sortOrder)) && w.sortOrder !== null && w.sortOrder !== undefined ? Number(w.sortOrder) : 1e9);
+  return list.slice().sort((a, b) => rank(a) - rank(b) || so(a) - so(b) || (a.name || "").localeCompare(b.name || ""));
 }
 
 /* ---------- render ---------- */
@@ -190,11 +211,16 @@ function render() {
   for (let i = 0; i < 7; i++) { const d = CL.addDays(weekStart, i); h += `<th class="${d === today ? "today" : ""}">${DAYS[i]} ${Number(d.slice(8))}<span class="dc">${costByDate[d] ? "$" + Math.round(costByDate[d]) : "·"}</span></th>`; }
   $("headRow").innerHTML = h;
   const salaried = (w) => w.employmentType === "fulltime" && w.payType === "salary";
+  let lastSec = null;
+  const anySection = workers.some((w) => w.section);
   $("bodyRows").innerHTML = workers.map((w) => {
+    const sec = w.section || "Not placed yet";
+    const head = anySection && sec !== lastSec ? `<tr class="sec"><td colspan="8">${E(sec)}<span>${workers.filter((x) => (x.section || "Not placed yet") === sec).length}</span></td></tr>` : "";
+    lastSec = sec;
     const ex = availExtra[w.id];
     const said = ex && (ex.maxHours || ex.note) ? `<div class="meta ellipsis" title="${E(ex.note || "")}" style="color:#1a7f37">🗓 ${[ex.maxHours ? "max " + ex.maxHours + "h" : "", ex.note ? E(ex.note) : ""].filter(Boolean).join(" · ")}</div>`
       : availWaiting.has(w.id) ? '<div class="meta" style="color:#b26a00">🗓 no answer yet</div>' : "";
-    let row = `<td class="who" data-w="${E(w.id)}"><div class="nm"><span class="dot ${w.credentialStatus || "ok"}"></span><span class="ellipsis">${E(w.name)}</span></div><div class="meta">${salaried(w) ? "salary" : (w.level || "—") + " · " + etShort(w.employmentType)}${w.department ? " · " + w.department.slice(0, 3) : ""}</div>${said}</td>`;
+    let row = `<td class="who" data-w="${E(w.id)}"><div class="nm"><span class="dot ${w.credentialStatus || "ok"}"></span><span class="ellipsis">${E(w.name)}</span></div>${w.title ? `<div class="meta ellipsis" style="font-weight:700">${E(w.title)}</div>` : ""}<div class="meta">${salaried(w) ? "salary" : (w.level || "—") + " · " + etShort(w.employmentType)}${w.department ? " · " + w.department.slice(0, 3) : ""}</div>${said}</td>`;
     for (let i = 0; i < 7; i++) {
       const d = CL.addDays(weekStart, i);
       const cell = shifts.filter((s) => s.workerId === w.id && s.date === d);
@@ -206,7 +232,7 @@ function render() {
           <div class="c">${c ? (c.salary || salaried(w) ? "salary" : "$" + Math.round(c.totalCost)) : ""}</div></div>`;
       }).join("") + (cell.length ? "" : freeHint(w.id, d)) + `<span class="add">+</span></td>`;
     }
-    return `<tr>${row}</tr>`;
+    return `${head}<tr>${row}</tr>`;
   }).join("") || `<tr><td class="who" colspan="8"><div class="empty">No crew yet — tap + Crew.</div></td></tr>`;
 
   let flags = "";
@@ -368,6 +394,7 @@ function importSheet(r) {
       if (publish) await CL.api(`${API}/roster/publish`, { method: "POST", body: { weekStart: r.weekStart } });
       s.close(); await load();
       const bits = [c.updated ? `${c.updated} changed` : "", c.added ? `${c.added} added` : "", c.removed ? `${c.removed} taken off` : "", c.skipped ? `${c.skipped} unchanged` : ""].filter(Boolean);
+      if (c.crewArranged) bits.push("crew order and sections taken from the file");
       CL.toast(`Roster updated: ${bits.join(", ") || "nothing to change"}${publish ? " · sent to the people it changed for" : " · tap Publish to send"}`, 5000);
     } catch (e) { el.querySelector("#i-err").textContent = e.message; el.querySelectorAll("button.btn").forEach((b) => (b.disabled = false)); }
   };
@@ -376,6 +403,61 @@ function importSheet(r) {
 }
 
 $("addWorkerBtn").onclick = () => CL.crewSheet(null, load);
+
+/* ---------- arrange: sections and order ---------- */
+$("arrangeBtn").onclick = () => {
+  if (DEMO) { CL.toast("Connect your venue first — this is demo data"); return; }
+  let list = workers.map((w) => ({ id: w.id, name: w.name, title: w.title || "", section: w.section || "" }));
+  let sections = sectionList(workers);
+  const el = CL.makeSheet({ id: "arrange-sheet", title: "Arrange crew",
+    body: `<p class="hint" style="margin:0 0 6px">Pick each person's section and use ▲ ▼ to set the order. Importing a roster file fills this in from the file for anyone not placed yet.</p><div id="arr-list"></div>
+      <div style="display:flex;gap:8px;margin-top:14px"><input id="arr-new" type="text" maxlength="40" placeholder="New section, e.g. Pastry" style="flex:1;font-size:16px;min-height:44px"><button class="btn" id="arr-add" type="button">Add</button></div><p class="err" id="arr-err"></p>`,
+    foot: `<button class="btn primary block" id="arr-save" type="button">Save order</button>` });
+  const draw = () => {
+    const groups = [...sections, ""];
+    el.querySelector("#arr-list").innerHTML = groups.map((sec) => {
+      const people = list.filter((p) => p.section === sec);
+      if (!people.length) return "";
+      return `<div class="arr-h">${sec ? E(sec) : "Not placed yet"} <span class="hint">${people.length}</span></div>` + people.map((p) => {
+        const i = list.indexOf(p);
+        return `<div class="arr-row"><span class="nm">${E(p.name)}${p.title ? ` <span class="hint">· ${E(p.title)}</span>` : ""}</span>
+          <select data-sec="${i}" aria-label="Section for ${E(p.name)}"><option value="">Not placed</option>${sections.map((s) => `<option ${s === p.section ? "selected" : ""}>${E(s)}</option>`).join("")}</select>
+          <button class="btn sm" data-up="${i}" type="button" aria-label="Move ${E(p.name)} up">▲</button><button class="btn sm" data-down="${i}" type="button" aria-label="Move ${E(p.name)} down">▼</button></div>`;
+      }).join("");
+    }).join("");
+  };
+  // Move within the same section: swap with the nearest neighbour that shares it.
+  const move = (i, dir) => {
+    const sec = list[i].section;
+    for (let j = i + dir; j >= 0 && j < list.length; j += dir) if (list[j].section === sec) { [list[i], list[j]] = [list[j], list[i]]; break; }
+    draw();
+  };
+  el.querySelector("#arr-list").onclick = (e) => {
+    const up = e.target.closest("[data-up]"), down = e.target.closest("[data-down]");
+    if (up) move(Number(up.dataset.up), -1); else if (down) move(Number(down.dataset.down), 1);
+  };
+  el.querySelector("#arr-list").onchange = (e) => {
+    const sel = e.target.closest("[data-sec]"); if (!sel) return;
+    const p = list[Number(sel.dataset.sec)]; p.section = sel.value;
+    list.splice(list.indexOf(p), 1); list.push(p); // joins the bottom of its new section
+    draw();
+  };
+  el.querySelector("#arr-add").onclick = () => {
+    const v = el.querySelector("#arr-new").value.replace(/\s+/g, " ").trim();
+    if (v && !sections.includes(v)) { sections.push(v); el.querySelector("#arr-new").value = ""; draw(); }
+  };
+  el.querySelector("#arr-save").onclick = async () => {
+    const order = sections;
+    const items = list.map((p) => ({ id: p.id, section: p.section || null, sortOrder: 0 }));
+    // Number people in the order they're shown: by section, then their place in it.
+    let n = 0;
+    for (const sec of [...order, ""]) for (const it of items) if ((it.section || "") === sec) it.sortOrder = (n += 10);
+    try { await CL.api(`${API}/workers/arrange`, { method: "POST", body: { items } }); CL.closeSheets(); await load(); CL.toast("Crew order saved"); }
+    catch (e) { el.querySelector("#arr-err").textContent = e.message; }
+  };
+  draw();
+  CL.sheet("arrange-sheet").open();
+};
 
 /* ---------- wallet ---------- */
 async function openWallet(w) {

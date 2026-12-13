@@ -124,6 +124,57 @@ function matchStaff(label, staff) {
   return null;
 }
 
+// ---------- sections: who works where ----------
+
+/** The roster's usual groups, top to bottom. A venue can add its own names too. */
+const SECTIONS = ["Management", "Breakfast & C&E", "IRD & Bar", "Miss Mi", "Kitchen Steward"];
+
+/**
+ * Best guess at someone's section from the file: their job title, then what their shifts say
+ * ("Miss Mi", "Grill", "IRD/BAR", "KS") and when they start (before 9am = breakfast).
+ * Only a guess — it is used for people who have no section yet, and the manager can move anyone.
+ */
+function guessSection(title, shifts) {
+  const t = String(title || "").toLowerCase();
+  if (/\b(exec|executive|head chef|chef de cuisine)\b/.test(t) || /^(senior )?sous chef$/.test(t.trim())) return "Management";
+  if (/\b(ks|steward|kitchen ?hand|dish)/.test(t) && !/cook\/ks/.test(t)) return "Kitchen Steward";
+  const votes = new Map();
+  const vote = (s, n) => votes.set(s, (votes.get(s) || 0) + n);
+  for (const s of shifts) {
+    const note = String(s.role || "").toLowerCase();
+    if (/miss ?mi|grill|wok|larder|fryer|pastry|tandoor|garde/.test(note)) vote("Miss Mi", 2);
+    else if (/ird|bar|room ?service/.test(note)) vote("IRD & Bar", 2);
+    else if (/\bks\b|steward|dish/.test(note)) vote("Kitchen Steward", 2);
+    else if (s.start < "09:00") vote("Breakfast & C&E", 1.5);
+    else if (s.end === "00:00" || s.end < s.start) vote("Kitchen Steward", 0.75);
+    else vote("IRD & Bar", 0.5); // an evening shift with no note
+  }
+  let best = null, n = 0;
+  for (const [s, v] of votes) if (v > n) { best = s; n = v; }
+  return best;
+}
+
+/**
+ * After an import: crew are ordered as they appear in the file, get their job title from it,
+ * and anyone with no section yet gets the guessed one (a section set by hand is never changed).
+ */
+async function applyCrewLayout(staffStore, tenantId, listed) {
+  if (!staffStore || typeof staffStore.updateFields !== "function" || !Array.isArray(listed)) return 0;
+  const crew = new Map((await staffStore.listByTenant(tenantId)).map((s) => [String(s.phone), s]));
+  let changed = 0;
+  for (const p of listed) {
+    const s = crew.get(String(p.workerId));
+    if (!s || !Number.isFinite(Number(p.order))) continue;
+    const patch = { sortOrder: Number(p.order) * 10 };
+    if (p.title && typeof p.title === "string") patch.title = p.title.slice(0, 40);
+    if (!s.section && p.section && typeof p.section === "string") patch.section = p.section.slice(0, 40);
+    if (s.sortOrder === patch.sortOrder && (patch.title || null) === (s.title || null) && !patch.section) continue;
+    await staffStore.updateFields(String(p.workerId), patch);
+    changed++;
+  }
+  return changed;
+}
+
 // ---------- the grid → shifts ----------
 
 // "1Hr break", "1 hour break", "45 min break", "break 30m" written in a cell = that unpaid break.
@@ -187,7 +238,12 @@ function gridToShifts(rows, staff, { ref, weekStart }) {
     if (left.length) {
       const labelCells = left.filter(isLabel);
       const hit = labelCells.map((c) => ({ c, s: matchStaff(c.text, staff) })).find((x) => x.s);
-      if (hit) { current = { label: hit.c.text.trim(), staff: hit.s }; listed.set(String(hit.s.phone), hit.s.name); } // on the roster, even with an empty row (= not working that week)
+      if (hit) {
+        current = { label: hit.c.text.trim(), staff: hit.s };
+        // The other words beside the name are its job title ("Exec Chef", "Commis 24hrs").
+        const title = labelCells.filter((c) => c !== hit.c).map((c) => c.text.trim()).join(" ").replace(/\s+/g, " ").slice(0, 40) || null;
+        if (!listed.has(String(hit.s.phone))) listed.set(String(hit.s.phone), { name: hit.s.name, title, order: listed.size });
+      } // on the roster, even with an empty row (= not working that week)
       else if (labelCells.length && (cellsWithTimes.length || body.some((c) => NOT_WORKING.test(c.text.trim())))) current = { label: labelCells[0].text.trim(), staff: null };
       else if (labelCells.length) current = null; // a heading row ("KITCHEN") — nothing to read
       if (current && labelCells.length && body.length && rows[i].y != null) anchors.push({ i, y: rows[i].y, who: current });
@@ -247,7 +303,8 @@ function gridToShifts(rows, staff, { ref, weekStart }) {
       });
     }
   }
-  return { shifts, assumed, listed: [...listed].map(([workerId, name]) => ({ workerId, name })), dates: cols.map((x) => x.date).sort(), unmatched: [...unmatchedMap].map(([name, count]) => ({ name, count })), skipped };
+  const mine = (id) => shifts.filter((s) => s.workerId === id);
+  return { shifts, assumed, listed: [...listed].map(([workerId, p]) => ({ workerId, name: p.name, title: p.title, order: p.order, section: guessSection(p.title, mine(workerId)) })), dates: cols.map((x) => x.date).sort(), unmatched: [...unmatchedMap].map(([name, count]) => ({ name, count })), skipped };
 }
 
 function transpose(rows) {
@@ -428,4 +485,4 @@ async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", r
   return { added, skipped, updated, removed, keptPublished, removedFor: [...removedFor] };
 }
 
-module.exports = { parseTimes, parseHeader, matchStaff, parseRows, importRoster, commitShifts, fileToRows, mondayOf, nextMonday };
+module.exports = { parseTimes, parseHeader, matchStaff, parseRows, importRoster, commitShifts, fileToRows, mondayOf, nextMonday, guessSection, applyCrewLayout, SECTIONS };

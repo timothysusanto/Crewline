@@ -912,10 +912,17 @@ app.post("/api/roster-import/commit", requireDashboardKey, async (req, res) => {
     const crew = new Set((await staffStore.listByTenant(req.tenantId)).map((s) => String(s.phone)));
     const ok = (req.body.shifts || []).filter((s) => crew.has(String(s.workerId)) && /^\d{4}-\d{2}-\d{2}$/.test(s.date) && /^\d{2}:\d{2}$/.test(s.start) && /^\d{2}:\d{2}$/.test(s.end))
       .map((s) => ({ workerId: String(s.workerId), date: s.date, start: s.start, end: s.end, role: s.role || null, unpaidBreakMins: Math.max(0, parseInt(s.unpaidBreakMins, 10) || 0) }));
-    const listed = (req.body.listed || []).filter((p) => p && crew.has(String(p.workerId))).map((p) => ({ workerId: String(p.workerId), name: String(p.name || "") }));
+    const listed = (req.body.listed || []).filter((p) => p && crew.has(String(p.workerId))).map((p) => ({
+      workerId: String(p.workerId), name: String(p.name || ""),
+      title: typeof p.title === "string" ? p.title.slice(0, 40) : null,
+      order: Number.isFinite(Number(p.order)) ? Number(p.order) : null,
+      section: typeof p.section === "string" ? p.section.slice(0, 40) : null,
+    }));
     const dates = (req.body.dates || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
     if (!ok.length && !listed.length) return res.status(400).json({ error: "No shifts to add." });
-    res.json({ ok: true, ...(await rosterImport.commitShifts({ rosterStore, tenantId: req.tenantId, shifts: ok, listed, dates, actor: "dashboard-import", replace: true })) });
+    const result = await rosterImport.commitShifts({ rosterStore, tenantId: req.tenantId, shifts: ok, listed, dates, actor: "dashboard-import", replace: true });
+    try { result.crewArranged = await rosterImport.applyCrewLayout(staffStore, req.tenantId, listed); } catch (e) { console.error("[import] crew order/sections not saved:", e.message); }
+    res.json({ ok: true, ...result });
   } catch (e) { console.error("[roster-import]", e); res.status(500).json({ error: "Couldn't save the shifts." }); }
 });
 
