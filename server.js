@@ -774,7 +774,8 @@ app.post("/api/venue", requireDashboardKey, requireOwner, async (req, res) => {
 app.post("/api/admin/tenants", requireDashboardKey, requireAdmin, async (req, res) => {
   try {
     const { name, ownerName, ownerEmail, staffLimit } = req.body || {};
-    const ownerPhone = String((req.body || {}).ownerPhone || "").replace(/\D/g, "");
+    let ownerPhone = String((req.body || {}).ownerPhone || "").replace(/\D/g, "");
+    if (/^0\d{9}$/.test(ownerPhone)) ownerPhone = "61" + ownerPhone.slice(1); // 04… → 614…, the form Telegram shares
     if (!name || !ownerName || !ownerPhone) {
       return res.status(400).json({ error: "name, ownerName and ownerPhone are required." });
     }
