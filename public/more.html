@@ -276,7 +276,7 @@ function renderTeam() {
 async function loadTenants() {
   try {
     const r = await CL.api("/api/admin/tenants");
-    $("tenantList").innerHTML = r.tenants.map((t) => `<div class="row"><div class="grow"><div class="t">${E(t.name)} ${t.active ? "" : '<span class="pill">paused</span>'}</div><div class="s">${t.tenantId} · ${t.staff} staff, ${t.linked} linked · ${t.plan || ""}</div></div><button class="btn sm" data-t="${E(t.tenantId)}" data-a="${t.active ? 0 : 1}" type="button">${t.active ? "Pause" : "Resume"}</button></div>`).join("") || `<div class="empty">No venues yet.</div>`;
+    $("tenantList").innerHTML = r.tenants.map((t) => `<div class="row"><div class="grow"><div class="t">${E(t.name)} ${t.active ? "" : '<span class="pill">paused</span>'}</div><div class="s">${t.tenantId} · ${t.staff} staff, ${t.linked} linked · ${t.plan || ""}${t.demoKey ? `<br>Demo key: <b style="user-select:all">${E(t.demoKey)}</b> (open Crewline in a private window and enter it)` : ""}</div></div><button class="btn sm" data-t="${E(t.tenantId)}" data-a="${t.active ? 0 : 1}" type="button">${t.active ? "Pause" : "Resume"}</button></div>`).join("") || `<div class="empty">No venues yet.</div>`;
     $("tenantList").querySelectorAll("button").forEach((b) => (b.onclick = async () => { await CL.api(`/api/admin/tenants/${b.dataset.t}/active`, { method: "POST", body: { active: b.dataset.a === "1" } }); loadTenants(); }));
   } catch (e) { $("tenantList").innerHTML = `<div class="err">${E(e.message)}</div>`; }
 }

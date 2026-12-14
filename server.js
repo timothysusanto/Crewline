@@ -56,6 +56,15 @@ if (backend === "in-memory" && process.env.DEMO_SEED === "1") {
 // to that person's linked Telegram chat; WhatsApp is only the fallback (see
 // whatsapp.js). Bots can't initiate, so someone who hasn't linked yet is
 // unreachable until they message the bot once.
+// A made-up venue for sales demos, kept current (see demoCafe.js). Firestore only.
+if (backend === "firestore") {
+  const keepDemo = () => require("./demoCafe").ensureDemoCafe({ staffStore, rosterStore, tenantStore, db: require("./firebase").getFirestoreDb() })
+    .then((r) => { if (r.shiftsAdded) console.log(`[demo] Demo Cafe refreshed: ${r.shiftsAdded} shifts added`); })
+    .catch((err) => console.error("[demo] Demo Cafe not refreshed:", err.message));
+  keepDemo();
+  setInterval(keepDemo, 12 * 60 * 60 * 1000).unref();
+}
+
 setChannelResolver(async (phone) => (await staffStore.findByPhone(phone))?.telegramChatId || null);
 
 // Weekly availability pings ("what can you work next week?") — checked hourly.
@@ -68,6 +77,7 @@ if (process.env.AVAILABILITY_PINGS_DISABLED === "1") {
   const pingTick = async () => {
     try {
       for (const t of await tenantStore.listAll()) {
+        if (t.isDemo === true) continue; // made-up crew: nobody to ask
         if (!pingTick.logged) console.log(`[startup] venue ${t.tenantId}: timezone ${(t.payroll && t.payroll.timezone) || "not set (defaults to Australia/Sydney)"}`);
         // "Wednesday 9am" means the venue's Wednesday, not the server's.
         const zone = (t.payroll && t.payroll.timezone) || process.env.TZ || undefined;
@@ -839,6 +849,7 @@ app.get("/api/admin/tenants", requireDashboardKey, requireAdmin, async (_req, re
         tenantId: t.tenantId, name: t.name, plan: t.plan || null, active: t.active !== false,
         staffLimit: t.staffLimit || DEFAULT_STAFF_LIMIT, staff: staff.filter((p) => p.active !== false).length,
         linked: staff.filter((p) => p.telegramChatId).length, ownerPhone: t.ownerPhone || null, createdAt: t.createdAt || null,
+        demoKey: t.isDemo === true ? t.dashboardKey || null : null, // the demo venue's key, so the admin can open it
       });
     }
     res.json({ tenants: out });
