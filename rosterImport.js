@@ -127,7 +127,30 @@ function matchStaff(label, staff) {
 // ---------- sections: who works where ----------
 
 /** The roster's usual groups, top to bottom. A venue can add its own names too. */
-const SECTIONS = ["Management", "Breakfast & C&E", "IRD & Bar", "Miss Mi", "Kitchen Steward"];
+const SECTIONS = ["Management", "Breakfast & C&E", "IRD & Bar", "Miss Mi", "Kitchen Steward"]; // the first venue's own groups
+/** What a new venue starts with; they rename, add and reorder from Arrange. */
+const DEFAULT_SECTIONS = ["Management", "Kitchen", "Front of house", "Bar"];
+
+/** A venue's own section list: what it saved, else its starting set. */
+function sectionsFor(tenant, tenantId) {
+  const saved = tenant && Array.isArray(tenant.sections) ? tenant.sections.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim().slice(0, 40)) : [];
+  if (saved.length) return [...new Set(saved)].slice(0, 20);
+  return tenantId === "demo-venue" ? SECTIONS : DEFAULT_SECTIONS;
+}
+
+/** Fit a guess to the venue's own sections: keep it if they have it, else go by the job title. */
+function fitSection(guess, title, sections) {
+  if (!sections || !sections.length || (guess && sections.includes(guess))) return guess || null;
+  const t = String(title || "").toLowerCase();
+  const has = (name) => sections.find((s) => s.toLowerCase() === name);
+  const named = sections.find((s) => t && t.includes(s.toLowerCase()));
+  if (named) return named;
+  if (guess === "Management" || /\b(owner|manager|exec|head chef)\b/.test(t)) return has("management") || null;
+  if (/\b(bar|bartender|barista)\b/.test(t)) return has("bar") || has("front of house") || null;
+  if (/\b(wait|floor|server|host|foh|runner|cashier)/.test(t)) return has("front of house") || null;
+  if (/\b(chef|cook|commis|cdp|kitchen|steward|ks|dish)/.test(t) || guess) return has("kitchen") || null;
+  return null;
+}
 
 /**
  * Best guess at someone's section from the file: their job title, then what their shifts say
@@ -158,7 +181,7 @@ function guessSection(title, shifts) {
  * After an import: crew are ordered as they appear in the file, get their job title from it,
  * and anyone with no section yet gets the guessed one (a section set by hand is never changed).
  */
-async function applyCrewLayout(staffStore, tenantId, listed) {
+async function applyCrewLayout(staffStore, tenantId, listed, sections) {
   if (!staffStore || typeof staffStore.updateFields !== "function" || !Array.isArray(listed)) return 0;
   const crew = new Map((await staffStore.listByTenant(tenantId)).map((s) => [String(s.phone), s]));
   let changed = 0;
@@ -167,7 +190,8 @@ async function applyCrewLayout(staffStore, tenantId, listed) {
     if (!s || !Number.isFinite(Number(p.order))) continue;
     const patch = { sortOrder: Number(p.order) * 10 };
     if (p.title && typeof p.title === "string") patch.title = p.title.slice(0, 40);
-    if (!s.section && p.section && typeof p.section === "string") patch.section = p.section.slice(0, 40);
+    const sec = fitSection(typeof p.section === "string" ? p.section : null, patch.title || s.title, sections);
+    if (!s.section && sec) patch.section = sec.slice(0, 40);
     if (s.sortOrder === patch.sortOrder && (patch.title || null) === (s.title || null) && !patch.section) continue;
     await staffStore.updateFields(String(p.workerId), patch);
     changed++;
@@ -485,4 +509,4 @@ async function commitShifts({ rosterStore, tenantId, shifts, actor = "import", r
   return { added, skipped, updated, removed, keptPublished, removedFor: [...removedFor] };
 }
 
-module.exports = { parseTimes, parseHeader, matchStaff, parseRows, importRoster, commitShifts, fileToRows, mondayOf, nextMonday, guessSection, applyCrewLayout, SECTIONS };
+module.exports = { parseTimes, parseHeader, matchStaff, parseRows, importRoster, commitShifts, fileToRows, mondayOf, nextMonday, guessSection, applyCrewLayout, SECTIONS, DEFAULT_SECTIONS, sectionsFor, fitSection };

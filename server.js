@@ -723,7 +723,8 @@ app.post("/api/shifts/:id/amend", requireDashboardKey, async (req, res) => {
 app.get("/api/me", requireDashboardKey, async (req, res) => {
   try {
     const tenant = await tenantStore.findById(req.tenantId);
-    res.json({ tenantId: req.tenantId, name: (tenant && tenant.name) || req.tenantId, isAdmin: Boolean(req.isAdmin), isTeam: Boolean(req.isTeam), staffLimit: (tenant && tenant.staffLimit) || DEFAULT_STAFF_LIMIT,
+    res.json({ sections: rosterImport.sectionsFor(tenant, req.tenantId), hasClosures: Boolean(tenant && tenant.payroll && tenant.payroll.closures && Object.keys(tenant.payroll.closures).length),
+      tenantId: req.tenantId, name: (tenant && tenant.name) || req.tenantId, isAdmin: Boolean(req.isAdmin), isTeam: Boolean(req.isTeam), staffLimit: (tenant && tenant.staffLimit) || DEFAULT_STAFF_LIMIT,
       ...(req.isTeam ? {} : { teamKey: (tenant && tenant.teamKey) || null }) });
   } catch (err) {
     res.status(500).json({ error: "Couldn't load venue." });
@@ -922,7 +923,7 @@ app.post("/api/roster-import/commit", requireDashboardKey, async (req, res) => {
     const dates = (req.body.dates || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
     if (!ok.length && !listed.length) return res.status(400).json({ error: "No shifts to add." });
     const result = await rosterImport.commitShifts({ rosterStore, tenantId: req.tenantId, shifts: ok, listed, dates, actor: "dashboard-import", replace: true });
-    try { result.crewArranged = await rosterImport.applyCrewLayout(staffStore, req.tenantId, listed); } catch (e) { console.error("[import] crew order/sections not saved:", e.message); }
+    try { result.crewArranged = await rosterImport.applyCrewLayout(staffStore, req.tenantId, listed, rosterImport.sectionsFor(await tenantStore.findById(req.tenantId), req.tenantId)); } catch (e) { console.error("[import] crew order/sections not saved:", e.message); }
     res.json({ ok: true, ...result });
   } catch (e) { console.error("[roster-import]", e); res.status(500).json({ error: "Couldn't save the shifts." }); }
 });

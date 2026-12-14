@@ -281,7 +281,7 @@ async function loadTenants() {
   } catch (e) { $("tenantList").innerHTML = `<div class="err">${E(e.message)}</div>`; }
 }
 $("addTenant").onclick = () => {
-  const el = CL.makeSheet({ id: "tenant-sheet", title: "New venue (Pro member)", body: `
+  const el = CL.makeSheet({ id: "tenant-sheet", title: "New venue", body: `
       <label class="field"><span class="lbl">Venue name</span><input id="tn-name" type="text" placeholder="Harbour Café"></label>
       <label class="field"><span class="lbl">Owner name</span><input id="tn-owner" type="text"></label>
       <label class="field"><span class="lbl">Owner mobile (Telegram)</span><input id="tn-phone" type="tel" inputmode="tel" placeholder="614XXXXXXXX"></label>

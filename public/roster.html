@@ -180,7 +180,7 @@ async function loadPay() {
 
 /* ---------- sections ---------- */
 // The usual groups, top to bottom; a venue's own section names follow, then anyone not placed yet.
-const SECTIONS = ["Management", "Breakfast & C&E", "IRD & Bar", "Miss Mi", "Kitchen Steward"];
+let SECTIONS = ["Management", "Kitchen", "Front of house", "Bar"]; // replaced by the venue's own list on load
 function sectionList(list) {
   const extra = [...new Set(list.map((w) => w.section).filter((s) => s && !SECTIONS.includes(s)))].sort();
   return [...SECTIONS, ...extra];
@@ -452,7 +452,7 @@ $("arrangeBtn").onclick = () => {
     // Number people in the order they're shown: by section, then their place in it.
     let n = 0;
     for (const sec of [...order, ""]) for (const it of items) if ((it.section || "") === sec) it.sortOrder = (n += 10);
-    try { await CL.api(`${API}/workers/arrange`, { method: "POST", body: { items } }); CL.closeSheets(); await load(); CL.toast("Crew order saved"); }
+    try { await CL.api(`${API}/workers/arrange`, { method: "POST", body: { items, sections: order } }); SECTIONS = order; if (CL.venue) CL.venue.sections = order; CL.closeSheets(); await load(); CL.toast("Crew order saved"); }
     catch (e) { el.querySelector("#arr-err").textContent = e.message; }
   };
   draw();
@@ -503,7 +503,10 @@ function r2(n) { return Math.round(n * 100) / 100; }
 $("todayLink").href = CL.url("/dashboard");
 CL.tabbar("roster"); CL.topbar();
 CL.requireKey(() => {
-  CL.venueName().then((me) => { if (me && me.name) $("venueName").textContent = me.name; });
+  CL.venueName().then((me) => {
+    if (me && me.name) $("venueName").textContent = me.name;
+    if (me && Array.isArray(me.sections) && me.sections.length) { SECTIONS = me.sections; if (workers.length) { workers = arrange(workers); render(); } }
+  });
   load(); loadLive(); setInterval(() => { if (!document.hidden) loadLive(); }, 120000);
 });
 </script>

@@ -12,7 +12,7 @@
  * nothing to confirm. Anything else is read as a roster.
  */
 const { sendText, sendButtons, fetchMediaBinary } = require("./whatsapp");
-const { importRoster, commitShifts, parseHeader, mondayOf, applyCrewLayout } = require("./rosterImport");
+const { importRoster, commitShifts, parseHeader, mondayOf, applyCrewLayout, sectionsFor } = require("./rosterImport");
 
 const PENDING_TTL_MS = 60 * 60 * 1000;
 const pending = new Map(); // phone -> { at, tenantId, shifts, filename }
@@ -98,7 +98,7 @@ async function handleImportReply(from, body, tenantId, deps, sendOpts) {
   if (ADD.includes(word)) {
     pending.delete(from);
     const r = await commitShifts({ rosterStore: deps.rosterStore, tenantId: p.tenantId, shifts: p.shifts, listed: p.listed, dates: p.dates, actor: from, replace: true });
-    try { await applyCrewLayout(deps.staffStore, p.tenantId, p.listed); } catch (err) { console.error("[import] crew order/sections not saved:", err.message); }
+    try { await applyCrewLayout(deps.staffStore, p.tenantId, p.listed, sectionsFor(deps.tenantStore ? await deps.tenantStore.findById(p.tenantId) : null, p.tenantId)); } catch (err) { console.error("[import] crew order/sections not saved:", err.message); }
     const names = new Map((p.listed || []).map((x) => [String(x.workerId), x.name]));
     const gone = (r.removedFor || []).map((id) => names.get(String(id))).filter(Boolean);
     const bits = [r.updated ? `${r.updated} changed` : "", r.added ? `${r.added} added` : "", r.removed ? `${r.removed} removed` : "", r.skipped ? `${r.skipped} unchanged` : ""].filter(Boolean);

@@ -231,3 +231,17 @@ test("the file sets crew order, job titles and a guessed section for people not 
   assert.equal((await store.findByPhone("1")).section, "Management");
   assert.equal((await store.findByPhone("6")).section, undefined);
 });
+
+test("sections fit the venue: a new venue gets its own generic groups, not the first venue's", () => {
+  assert.deepEqual(R.sectionsFor(null, "harbour-cafe"), ["Management", "Kitchen", "Front of house", "Bar"]);
+  assert.deepEqual(R.sectionsFor({ sections: ["Floor", "Pastry", "Floor"] }, "harbour-cafe"), ["Floor", "Pastry"]);
+  assert.ok(R.sectionsFor(null, "demo-venue").includes("Miss Mi"));
+  const gen = R.DEFAULT_SECTIONS;
+  assert.equal(R.fitSection("Miss Mi", "CDP", gen), "Kitchen");
+  assert.equal(R.fitSection("Management", "Exec Chef", gen), "Management");
+  assert.equal(R.fitSection("IRD & Bar", "Bartender", gen), "Bar");
+  assert.equal(R.fitSection(null, "Wait staff", gen), "Front of house");
+  assert.equal(R.fitSection(null, "Pastry chef", ["Floor", "Pastry"]), "Pastry");
+  assert.equal(R.fitSection("Miss Mi", "CDP", R.SECTIONS), "Miss Mi");
+  assert.equal(R.fitSection(null, "", gen), null);
+});

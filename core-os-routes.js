@@ -157,6 +157,11 @@ module.exports = function coreOS({ db, sendMessage, tenantStore }) {
         if (!Object.keys(patch).length) continue;
         try { await W(req).doc(String(it.id)).update({ ...patch, updatedAt: now() }); saved++; } catch (e) { if (e.message !== "NOT_FOUND") throw e; }
       }
+      // The venue's own section names, in the order they arranged them.
+      if (Array.isArray(req.body.sections) && tenantStore && tenantStore.updateSettings) {
+        const sections = [...new Set(req.body.sections.filter((s) => typeof s === "string").map((s) => s.replace(/\s+/g, " ").trim().slice(0, 40)).filter(Boolean))].slice(0, 20);
+        if (sections.length) await tenantStore.updateSettings(req.tenantId, { sections });
+      }
       res.json({ ok: true, saved });
     } catch (e) { err(res, e); }
   });
