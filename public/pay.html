@@ -50,6 +50,20 @@
   details.how summary { font-weight: 700; cursor: pointer; color: var(--steel); font-size: 14px; }
   details.how ol { padding-left: 20px; margin: 8px 0 0; font-size: 14px; color: var(--ink-2); }
   details.how li { margin-bottom: 6px; }
+  .ol-row { display: grid; grid-template-columns: 118px 1fr 92px; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); }
+  .ol-row:first-of-type { border-top: 0; }
+  .ol-row .wk { font-family: var(--font-docket); font-weight: 800; font-size: 13px; line-height: 1.25; }
+  .ol-row .wk small { display: block; font-weight: 600; color: var(--ink-2); font-size: 11px; }
+  .ol-bar { position: relative; height: 26px; background: var(--paper-2, #f1efe9); border-radius: 6px; }
+  .ol-bar .fill { height: 100%; border-radius: 6px; display: flex; align-items: center; justify-content: flex-end; padding-right: 6px; color: #fff; font-family: var(--font-docket); font-weight: 800; font-size: 12.5px; box-sizing: border-box; min-width: 44px; }
+  .ol-bar .fill.ok { background: var(--green); } .ol-bar .fill.over { background: var(--red); } .ol-bar .fill.fc { opacity: .75; }
+  .ol-bar .tgt { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+  .ol-row .v { font-family: var(--font-docket); font-weight: 800; font-size: 13px; text-align: right; line-height: 1.25; }
+  .ol-row .v small { display: block; font-weight: 600; color: var(--ink-2); font-size: 11px; }
+  .ol-row .v.ok { color: var(--green); } .ol-row .v.over { color: var(--red); }
+  .ol-say { font-size: 14px; margin: 4px 0 10px; line-height: 1.45; }
+  .ol-key { font-size: 11.5px; color: var(--ink-2); margin-top: 8px; line-height: 1.4; }
+  @media (max-width: 420px) { .ol-row { grid-template-columns: 92px 1fr 78px; } }
 </style>
 </head>
 <body>
@@ -65,6 +79,11 @@
         <button id="nextWeek" aria-label="Next week">›</button>
       </div>
     </div>
+  </div>
+
+  <div class="section" id="outlookSection">
+    <h2>Kitchen forecast · 4 weeks</h2>
+    <div class="card" id="outlookCard"><div class="empty">Loading…</div></div>
   </div>
 
   <div class="section" id="budgetSection">
@@ -126,7 +145,35 @@ let week = null;            // the API payload
 let weekStart = null;       // YYYY-MM-DD
 const E = CL.esc;
 
+/* ---------- outlook: 2 weeks done + this week + next ---------- */
+async function loadOutlook() {
+  const el = $("outlookCard");
+  let o;
+  try { o = await CL.api("/api/pay/outlook"); } catch (e) { if (e.status !== 401) el.innerHTML = `<div class="err">${E(e.message)}</div>`; return; }
+  if (!o.weeks.some((w) => w.revenue > 0)) { el.innerHTML = `<div class="empty">Load your finance workbook below, or enter a revenue forecast, to see the forecast.</div>`; return; }
+  const short = (d) => new Date(d + "T00:00:00").toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+  const label = { actual: "Done", this: "This week", next: "Next week" };
+  const scale = Math.max(o.target * 1.6, ...o.weeks.map((w) => w.pct || 0)) || 40;
+  const rows = o.weeks.map((w) => {
+    const over = w.pct != null && w.pct > o.target;
+    const fc = w.kind !== "actual";
+    const width = w.pct != null ? Math.min(100, (w.pct / scale) * 100) : 0;
+    const v = w.pct == null ? `<div class="v">—</div>` : `<div class="v ${over ? "over" : "ok"}">${CL.money(Math.abs(w.variance))}<small>${over ? "over" : "under"}</small></div>`;
+    const why = [w.guessedDays ? `${w.guessedDays} day${w.guessedDays === 1 ? "" : "s"} of sales guessed` : "", fc ? "payroll from roster" : ""].filter(Boolean).join(" · ");
+    return `<div class="ol-row"><div class="wk">${label[w.kind]}<small>${short(w.weekStart)}–${short(w.weekEnd)}</small></div>
+      <div><div class="ol-bar"><div class="fill ${over ? "over" : "ok"} ${fc ? "fc" : ""}" style="width:${width}%">${w.pct != null ? w.pct + "%" : ""}</div><div class="tgt" style="left:${(o.target / scale) * 100}%"></div></div>
+      <div class="ol-key" style="margin-top:4px">Sales ${CL.money(w.revenue)} · kitchen ${CL.money(w.kitchen)}${why ? ` · ${why}` : ""}</div></div>${v}</div>`;
+  }).join("");
+  const ahead = o.weeks.filter((w) => w.kind !== "actual");
+  const worst = ahead.filter((w) => w.pct != null && w.pct > o.target).sort((a, b) => a.variance - b.variance)[0];
+  const say = worst
+    ? `<b>${short(worst.weekStart)}–${short(worst.weekEnd)} is heading over budget by ${CL.money(-worst.variance)}</b> (${worst.pct}% against ${o.target}%). Take about ${CL.money(-worst.variance)} of kitchen shifts out of that week, or raise its sales forecast if you expect more.`
+    : ahead.length ? `<b>On track:</b> the next ${ahead.length === 1 ? "week is" : "two weeks are"} inside the ${o.target}% kitchen budget.` : "";
+  el.innerHTML = `${say ? `<p class="ol-say">${say}</p>` : ""}${rows}<div class="ol-key">Bar = kitchen payroll as % of sales; the black line is your ${o.target}% budget. Faded bars are forecasts: sales you entered (or the last 4 weeks' average for that weekday) and payroll from the roster. Done weeks use your finance workbook where it is loaded.</div>`;
+}
+
 async function load(start) {
+  loadOutlook();
   try {
     const q = start ? `?start=${start}` : "";
     week = await CL.api(`/api/pay/week${q}`);

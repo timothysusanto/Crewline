@@ -133,3 +133,22 @@ test("staff request: approve applies the times; can't be approved twice; voice r
     assert.equal(withTimes.status, 200);
   } finally { server.close(); }
 });
+
+test("GET /outlook gives 4 weeks (2 done, this, next) with kitchen % against the kitchen target", async () => {
+  const { call, close } = await boot();
+  try {
+    const wk = (await call("/api/pay/week")).json;
+    await call(`/api/pay/week/${wk.weekStart}/revenue`, { method: "POST", body: { weekTotal: 20000 } });
+    const { status, json } = await call("/api/pay/outlook");
+    assert.equal(status, 200);
+    assert.equal(json.weeks.length, 4);
+    assert.deepEqual(json.weeks.map((w) => w.kind).slice(2), ["this", "next"]);
+    const now = json.weeks[2];
+    assert.equal(now.weekStart, wk.weekStart);
+    assert.equal(now.revenue, 20000);
+    assert.equal(now.target, json.target);
+    assert.equal(now.budget, Math.round(20000 * json.target / 100));
+    assert.equal(now.variance, now.budget - now.kitchen);
+    if (now.kitchen > 0) assert.equal(now.pct, Math.round((now.kitchen / 20000) * 1000) / 10);
+  } finally { close(); }
+});

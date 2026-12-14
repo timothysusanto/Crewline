@@ -267,6 +267,49 @@ module.exports = function payrollRoutes({ db, staffStore, tenantStore, shiftsSto
   });
 
 
+  // ---------- outlook: last 2 weeks (what happened) + this week and next (forecast) ----------
+  // One simple answer per week: revenue, kitchen payroll, its % and the budget.
+  // Revenue: the day's actual if known, else the forecast typed in, else last 4 weeks' same weekday.
+  // Kitchen payroll: finance's own figure for days in an imported workbook, else Crewline's
+  // (clock-ins for days past, the roster for days ahead).
+  router.get("/outlook", async (req, res) => {
+    try {
+      const { settings } = await loadSettings(req);
+      const today = P.todayIn(settings.timezone);
+      const thisWeek = P.weekStartFor(today, settings.weekStartsOn);
+      const starts = [-14, -7, 0, 7].map((n) => P.addDays(thisWeek, n));
+      const months = [...new Set(starts.flatMap((w) => [w.slice(0, 7), P.addDays(w, 6).slice(0, 7)]))];
+      const fin = new Map();
+      for (const m of months) { const f = await readFinance(req.tenantId, m); for (const d of (f && f.days) || []) if (d.revenue > 0 || d.kitchenInc > 0) fin.set(d.date, d); }
+      const target = Number(settings.targets.kitchenPct) || 0;
+      const weeks = [];
+      for (const ws of starts) {
+        const wk = await buildWeekFor(req, ws);
+        let revenue = 0, kitchen = 0, guessed = 0, fromFinance = 0, closed = 0;
+        const days = wk.days.map((d) => {
+          const f = fin.get(d.date);
+          const sug = wk.revenue.suggested ? wk.revenue.suggested[d.date] : null;
+          const isClosed = Boolean(settings.closures && settings.closures[d.date]);
+          let rev = f && f.revenue > 0 ? f.revenue : d.actual != null ? d.actual : d.forecast != null ? d.forecast : sug;
+          const revSource = f && f.revenue > 0 ? "actual" : d.actual != null ? "actual" : d.forecast != null ? "forecast" : sug != null ? "guess" : "none";
+          if (revSource === "guess") guessed++;
+          if (isClosed) closed++;
+          const kit = f && f.kitchenInc > 0 ? f.kitchenInc : d.kitchen;
+          if (f && f.kitchenInc > 0) fromFinance++;
+          revenue += rev || 0; kitchen += kit || 0;
+          return { date: d.date, revenue: Math.round(rev || 0), revSource, kitchen: Math.round(kit || 0), past: d.date < today };
+        });
+        const pct = revenue > 0 ? Math.round((kitchen / revenue) * 1000) / 10 : null;
+        const budget = Math.round(revenue * target / 100);
+        const done = days.every((d) => d.past);
+        weeks.push({ weekStart: ws, weekEnd: P.addDays(ws, 6), kind: done ? "actual" : ws === thisWeek ? "this" : ws < thisWeek ? "actual" : "next",
+          revenue: Math.round(revenue), kitchen: Math.round(kitchen), pct, target, budget, variance: budget - Math.round(kitchen),
+          guessedDays: guessed, financeDays: fromFinance, days });
+      }
+      res.json({ today, target, weeks });
+    } catch (e) { err(res, e); }
+  });
+
   // ---------- finance: month export, import of their workbook, animated report ----------
   const memFinance = new Map(); // `${tenantId}|${month}` → doc (no-Firestore mode)
   async function readFinance(tenantId, month) {
