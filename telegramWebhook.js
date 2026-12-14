@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const tg = require("./telegramClient");
+const JL = require("./joinLinks");
 const { handleIncoming } = require("./router");
 
 /**
@@ -63,6 +64,27 @@ function toRouterMessage(msg, phone) {
 }
 
 /**
+ * Connects a chat to a crew record, then: welcome, their roster if one is already published
+ * (it never reached them before), and a heads-up to the managers so nobody has to check.
+ */
+async function finishLink(record, phone, chatId, deps) {
+  const { staffStore } = deps;
+  await staffStore.linkTelegramChatId(phone, chatId);
+  await tg.sendText(chatId, `You're connected, ${record.name}. Use the buttons below: Clock in, Clock out, My roster — and More for everything else.`);
+  try {
+    const linkedStaff = { ...record, phone, telegramChatId: chatId };
+    const opts = { channel: "telegram", chatId };
+    const upcoming = deps.rosterStore && deps.rosterStore.listUpcomingForWorker ? await deps.rosterStore.listUpcomingForWorker(linkedStaff.tenantId, linkedStaff.phone, undefined, 14) : [];
+    if (upcoming.length) await require("./availabilityHandler").handleRosterQuery(linkedStaff.phone, linkedStaff, deps, opts);
+    const everyone = await staffStore.listByTenant(linkedStaff.tenantId);
+    for (const m of everyone.filter((p) => ["owner", "manager", "admin"].includes(p.role) && p.telegramChatId && p.phone !== linkedStaff.phone)) {
+      await tg.sendText(m.telegramChatId, `✅ ${record.name} is now connected on Telegram${upcoming.length ? " and has been sent their roster" : ""}.`);
+    }
+  } catch (err) { console.error("[telegram] after-link follow-up failed:", err.message); }
+  return "linked";
+}
+
+/**
  * Process one Telegram update.
  * @returns {Promise<string>} what happened — for logs and tests:
  *   "ignored" | "prompted_link" | "linked" | "not_registered" | "spoofed_contact" | "routed"
@@ -100,23 +122,17 @@ async function handleTelegramUpdate(update, deps) {
         );
         return "not_registered";
       }
-      await staffStore.linkTelegramChatId(record.phone || phone, chatId);
-      await tg.sendText(chatId, 
-        `You're connected, ${record.name}. Use the buttons below: Clock in, Clock out, My roster — and More for everything else.`
-      );
-      // Anything published before they linked never reached them: show their shifts now,
-      // and tell the managers they're on, so nobody has to check.
-      try {
-        const linkedStaff = { ...record, phone: record.phone || phone, telegramChatId: chatId };
-        const opts = { channel: "telegram", chatId };
-        const upcoming = deps.rosterStore && deps.rosterStore.listUpcomingForWorker ? await deps.rosterStore.listUpcomingForWorker(linkedStaff.tenantId, linkedStaff.phone, undefined, 14) : [];
-        if (upcoming.length) await require("./availabilityHandler").handleRosterQuery(linkedStaff.phone, linkedStaff, deps, opts);
-        const everyone = await staffStore.listByTenant(linkedStaff.tenantId);
-        for (const m of everyone.filter((p) => ["owner", "manager", "admin"].includes(p.role) && p.telegramChatId && p.phone !== linkedStaff.phone)) {
-          await tg.sendText(m.telegramChatId, `✅ ${record.name} is now connected on Telegram${upcoming.length ? " and has been sent their roster" : ""}.`);
-        }
-      } catch (err) { console.error("[telegram] after-link follow-up failed:", err.message); }
-      return "linked";
+      return finishLink(record, record.phone || phone, chatId, deps);
+    }
+    // A personal join link (t.me/bot?start=j…): tapping START is the whole sign-up.
+    const payload = /^\/start(?:@\w+)?\s+(\S+)/i.exec(String(msg.text || ""));
+    const joinPhone = payload ? JL.readJoinCode(payload[1]) : null;
+    if (joinPhone) {
+      const record = await staffStore.findByPhone(joinPhone);
+      if (record && !record.telegramChatId && record.active !== false) return finishLink(record, record.phone || joinPhone, chatId, deps);
+      if (record && record.telegramChatId) {
+        await send("This link has already been used on another Telegram account. Ask your manager for a new one, or tap the button below to connect with your phone number.");
+      }
     }
     await tg.sendContactRequest(
       chatId,

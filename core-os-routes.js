@@ -24,6 +24,7 @@ const { costShift, costRoster, getAward, listUnverifiedRates, listAwards } = req
 
 const { CREDENTIAL_TYPES } = require("./credentialTypes");
 const PP = require("./payPrivacy");
+const JL = require("./joinLinks");
 
 const { planPublish } = require("./rosterPublish");
 
@@ -107,6 +108,8 @@ module.exports = function coreOS({ db, sendMessage, tenantStore }) {
           : mine.some((c) => c.expiryDate && c.expiryDate < soon) ? "expiring"
           : "ok";
       }
+      // A personal one-tap join link for anyone not connected yet (the crew card shows it).
+      for (const w of workers) if (!w.telegramChatId && /^\d{8,15}$/.test(String(w.id))) w.joinLink = JL.joinLink(w.id);
       res.json({ workers: req.isTeam ? workers.map(PP.redactWorker) : workers });
     } catch (e) { err(res, e); }
   });

@@ -227,6 +227,9 @@
             <div class="faces" id="cw-faces"><button type="button" data-v="" class="auto">Auto</button>${CL.faces.map((f, i) => `<button type="button" data-v="${i}"><img src="${f}" alt="Face ${i + 1}"></button>`).join("")}</div>
             <div class="help">Their Telegram profile photo is used automatically once they've linked the bot and allow it. Otherwise this face shows.</div>
           </div>
+          ${w.joinLink ? `<div class="field"><span class="lbl">One-tap join link</span>
+            <div style="display:flex;gap:8px"><input id="cw-join" type="text" readonly value="${CL.esc(w.joinLink)}" style="flex:1;min-width:0;font-size:13px"><button class="btn" id="cw-join-copy" type="button">Copy</button></div>
+            <div class="help">Not connected yet. Send ${CL.esc((w.name || "them").split(" ")[0])} this link: they tap it, tap START in Telegram, and they're in. It only works for them, and only until they connect.</div></div>` : ""}
           <label class="field"><span class="lbl">Access</span>
             <select id="cw-role"><option value="staff">Staff</option><option value="manager">Manager — gets swap requests, can open the dashboard</option><option value="owner">Owner</option></select>
           </label>
@@ -258,6 +261,11 @@
       $("cw-level").addEventListener("change", refresh);
       refresh();
       const s = CL.sheet("cl-crew-sheet"); s.open();
+      if ($("cw-join-copy")) $("cw-join-copy").onclick = async () => {
+        const box = $("cw-join");
+        try { await navigator.clipboard.writeText(box.value); CL.toast("Link copied"); }
+        catch (_) { box.focus(); box.select(); CL.toast("Press and hold the link to copy it"); }
+      };
 
       $("cw-save").onclick = async () => {
         const k = segGet("cw-kind");

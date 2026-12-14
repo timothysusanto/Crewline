@@ -135,15 +135,30 @@ async function handleIncoming(message, deps, tenantContext = null) {
     // "invite" (managers/owners, Telegram): a forwardable message with a tappable
     // button, to drop in the staff group so everyone can link in one tap.
     if (body === "invite" && sendOpts.channel === "telegram" && (staff.role === "owner" || staff.role === "manager")) {
-      const bot = process.env.TELEGRAM_BOT_USERNAME || "CrewLine_SuperApps_bot";
-      await require("./telegramClient").sendLinkButton(
+      const JL = require("./joinLinks");
+      const tgc = require("./telegramClient");
+      // Their own note for staff (e.g. "It does not replace <their time clock>"), if the venue has one.
+      let note = "";
+      try { const t = deps.tenantStore && (await deps.tenantStore.findById(staff.tenantId)); note = t && typeof t.inviteNote === "string" ? t.inviteNote : staff.tenantId === "demo-venue" ? "It does not replace Ready People." : ""; } catch (_) { /* no note */ }
+      const everyone = await deps.staffStore.listByTenant(staff.tenantId);
+      const waiting = everyone.filter((p) => !p.telegramChatId && p.active !== false && /^\d{8,15}$/.test(String(p.phone || "")));
+      await tgc.sendLinkButton(
         sendOpts.chatId,
-        "Crewline makes rostering easier and lets you check your shifts anytime. It does not replace Ready People.\n\n" +
+        `Crewline shows you your roster and lets you confirm shifts in one tap.${note ? " " + note : ""}\n\n` +
           "1. Tap the button below\n2. Tap START\n3. Tap \"Share my phone number\"\n\n" +
           "(Forward this message to your staff group.)",
         "Open Crewline bot",
-        `https://t.me/${bot}?start=join`
+        JL.groupLink()
       );
+      // Faster still: each person's own link. They tap it, tap START, done — no number to share.
+      if (JL.isConfigured() && waiting.length) {
+        const lines = waiting.map((p) => `${p.name}\n${JL.joinLink(p.phone)}`);
+        for (let i = 0; i < lines.length; i += 15) {
+          await tgc.sendText(sendOpts.chatId, `${i === 0 ? `⚡ One-tap links for the ${waiting.length} not connected yet. Send each person their own link — they tap it, tap START, and they're in:\n\n` : ""}${lines.slice(i, i + 15).join("\n\n")}`, { menu: false });
+        }
+      } else if (!waiting.length) {
+        await tgc.sendText(sendOpts.chatId, "Everyone on your crew list is already connected 👍", { menu: false });
+      }
       return;
     }
     // Credential wallet — "wallet" lists; and while a photo draft is pending

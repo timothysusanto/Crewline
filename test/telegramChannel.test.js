@@ -255,3 +255,29 @@ test("linking shows the roster published before they joined, tells the managers,
     assert.ok(calls.some((c) => c.body && c.body.chat_id === "555" && /Your shifts, next 2 weeks/.test(c.body.text || "")));
     assert.ok(calls.some((c) => c.body && c.body.chat_id === "900" && /Sally is now connected on Telegram and has been sent their roster/.test(c.body.text || "")));
   }));
+
+test("a personal join link connects in one tap, can't be forged, and stops working once used", () =>
+  withTelegramStub(async (calls) => {
+    process.env.LINK_SIGNING_SECRET = "test-secret-at-least-16-chars";
+    const JL = require("../joinLinks");
+    const deps = buildDeps();
+    deps.staffStore.upsert({ phone: "61455000111", tenantId: "demo-venue", name: "Sally", role: "staff" });
+    const code = JL.joinCode("61455000111");
+    assert.match(JL.joinLink("61455000111"), /^https:\/\/t\.me\/\w+\?start=j61455000111-[\w-]{20}$/);
+    assert.equal(JL.readJoinCode(code.slice(0, -1) + (code.endsWith("A") ? "B" : "A")), null);
+    assert.equal(JL.readJoinCode("j61455000999-" + code.split("-")[1]), null);
+
+    const forged = await handleTelegramUpdate(dm({ text: "/start j61455000111-aaaaaaaaaaaaaaaaaaaa" }), deps);
+    assert.equal(forged, "prompted_link");
+    assert.equal(await deps.staffStore.findByTelegramChatId("555"), null);
+
+    const out = await handleTelegramUpdate(dm({ text: `/start ${code}` }), deps);
+    assert.equal(out, "linked");
+    assert.equal((await deps.staffStore.findByTelegramChatId("555")).name, "Sally");
+    assert.ok(calls.some((c) => c.body && /You're connected, Sally/.test(c.body.text || "")));
+
+    // the same link from a different Telegram account no longer works
+    const other = dm({ text: `/start ${code}` }); other.message.chat.id = 777; other.message.from.id = 777;
+    assert.equal(await handleTelegramUpdate(other, deps), "prompted_link");
+    assert.equal(await deps.staffStore.findByTelegramChatId("777"), null);
+  }));
