@@ -1,0 +1,15 @@
+{
+  "name": "crewline-sales-agent",
+  "version": "0.1.0",
+  "description": "Finds Perth venues, drafts Crewline pitches, and sends them to the owner on Telegram for approval. Nothing is sent to a venue without a human tap.",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "author": "Timothy Susanto",
+  "license": "UNLICENSED",
+  "private": true
+}
